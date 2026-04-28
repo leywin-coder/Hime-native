@@ -1,0 +1,3 @@
+# Hashes of file build rules.
+d19990dd4b7e0058c561681a9c54cc34 CMakeFiles/HimeNative_autogen
+ecf1ce970725061e68f0adc35b009656 HimeNative_autogen/timestamp

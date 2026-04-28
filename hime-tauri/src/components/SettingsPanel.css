@@ -1,0 +1,219 @@
+.settings-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(2px);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 2000;
+  animation: fadeIn 0.15s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.settings-panel {
+  background: var(--header-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  width: 500px;
+  max-width: 90vw;
+  max-height: 80vh;
+  overflow-y: auto;
+  box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+  animation: slideUp 0.15s ease-out;
+}
+
+@keyframes slideUp {
+  from { transform: translateY(20px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.settings-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.settings-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-color);
+}
+
+.settings-close {
+  background: none;
+  border: none;
+  color: var(--disabled-text);
+  font-size: 20px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+  line-height: 1;
+}
+
+.settings-close:hover {
+  color: var(--text-color);
+  background: var(--sidebar-hover);
+}
+
+.settings-content {
+  padding: 16px;
+}
+
+.settings-section {
+  margin-bottom: 20px;
+}
+
+.settings-section h3 {
+  margin: 0 0 12px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-color);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid transparent;
+}
+
+.settings-row:hover {
+  border-bottom-color: var(--border-color);
+}
+
+.settings-row label {
+  font-size: 13px;
+  color: var(--text-color);
+  cursor: pointer;
+}
+
+.settings-row select,
+.settings-row input[type="text"] {
+  background: var(--window-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-color);
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  outline: none;
+  transition: border-color 0.15s;
+  width: 180px;
+}
+
+.settings-row select:focus,
+.settings-row input[type="text"]:focus {
+  border-color: var(--accent-color);
+}
+
+.font-size-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.font-size-controls button {
+  width: 28px;
+  height: 28px;
+  background: var(--window-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-color);
+  font-size: 16px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.font-size-controls button:hover {
+  background: var(--sidebar-hover);
+  border-color: var(--accent-color);
+}
+
+.font-size-value {
+  min-width: 40px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--text-color);
+}
+
+.project-root-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.project-root-row input[type="text"] {
+  flex: 1;
+  width: auto;
+}
+
+.browser-button {
+  padding: 6px 12px;
+  background: var(--accent-color);
+  color: white;
+  border: none;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.browser-button:hover {
+  background: #2a5db0;
+}
+
+.settings-hint {
+  font-size: 11px;
+  color: var(--disabled-text);
+  margin: 8px 0 0 0;
+  padding-left: 4px;
+}
+
+.settings-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-color);
+}
+
+.settings-button {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.settings-button.primary {
+  background: var(--accent-color);
+  color: white;
+}
+
+.settings-button.primary:hover {
+  background: #2a5db0;
+}
+
+.settings-button.secondary {
+  background: var(--window-bg);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+}
+
+.settings-button.secondary:hover {
+  background: var(--sidebar-hover);
+}

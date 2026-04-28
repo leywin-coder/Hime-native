@@ -1,0 +1,41 @@
+file(REMOVE_RECURSE
+  "CMakeFiles/HimeNative.dir/link.d"
+  "CMakeFiles/HimeNative_autogen.dir/AutogenUsed.txt"
+  "CMakeFiles/HimeNative_autogen.dir/ParseCache.txt"
+  "HimeNative_autogen"
+  "CMakeFiles/HimeNative.dir/HimeNative_autogen/mocs_compilation.cpp.o"
+  "CMakeFiles/HimeNative.dir/HimeNative_autogen/mocs_compilation.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/BottomPanel.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/BottomPanel.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/CodeEditor.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/CodeEditor.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/EditorGutter.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/EditorGutter.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/GitLogic.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/GitLogic.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/Highlighter.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/Highlighter.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/LspClient.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/LspClient.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/MainWindow.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/MainWindow.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/StatusBarLogic.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/StatusBarLogic.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/TerminalWidget.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/TerminalWidget.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/TitleBarWidget.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/TitleBarWidget.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/ToolWindowStrip.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/ToolWindowStrip.cpp.o.d"
+  "CMakeFiles/HimeNative.dir/src/main.cpp.o"
+  "CMakeFiles/HimeNative.dir/src/main.cpp.o.d"
+  "HimeNative"
+  "HimeNative.pdb"
+  "HimeNative_autogen/mocs_compilation.cpp"
+  "HimeNative_autogen/timestamp"
+)
+
+# Per-language clean rules from dependency scanning.
+foreach(lang CXX)
+  include(CMakeFiles/HimeNative.dir/cmake_clean_${lang}.cmake OPTIONAL)
+endforeach()

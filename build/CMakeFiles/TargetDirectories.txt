@@ -1,0 +1,5 @@
+/home/leywin/driver/hime-native/build/CMakeFiles/HimeNative.dir
+/home/leywin/driver/hime-native/build/CMakeFiles/edit_cache.dir
+/home/leywin/driver/hime-native/build/CMakeFiles/rebuild_cache.dir
+/home/leywin/driver/hime-native/build/CMakeFiles/HimeNative_autogen_timestamp_deps.dir
+/home/leywin/driver/hime-native/build/CMakeFiles/HimeNative_autogen.dir
