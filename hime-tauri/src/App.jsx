@@ -520,8 +520,13 @@ function App() {
   const handleTabClick = (index) => {
     setActiveTabIndex(index);
     const path = openFiles[index].path;
+    setPreviewMode(openFiles[index].previewMode || null);
     const model = modelsRef.current.get(path);
-    if (model && editorRef.current) editorRef.current.setModel(model);
+    if (model && editorRef.current) {
+      editorRef.current.setModel(model);
+    } else if (editorRef.current) {
+      editorRef.current.setModel(null);
+    }
   };
 
   const handleCloseTab = (index) => {
@@ -539,10 +544,16 @@ function App() {
       if (newFiles.length > 0) {
         const nextIndex = Math.max(0, index - 1);
         setActiveTabIndex(nextIndex);
+        setPreviewMode(newFiles[nextIndex].previewMode || null);
         const model = modelsRef.current.get(newFiles[nextIndex].path);
-        if (model && editorRef.current) editorRef.current.setModel(model);
+        if (model && editorRef.current) {
+          editorRef.current.setModel(model);
+        } else if (editorRef.current) {
+          editorRef.current.setModel(null);
+        }
       } else {
         setActiveTabIndex(-1);
+        setPreviewMode(null);
         if (editorRef.current) editorRef.current.setModel(null);
       }
     } else if (index < activeTabIndex) {
