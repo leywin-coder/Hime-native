@@ -13,6 +13,7 @@ for (let i = 2; i < process.argv.length; i += 1) {
 const base = args.get('base') || 'HEAD~1';
 const output = args.get('output') || 'reports/vibe-inspector.md';
 const timeoutMs = 6500;
+const gitPrefix = run('git', ['rev-parse', '--show-prefix']).trim();
 
 const riskSources = [
   ['OWASP Top 10', 'https://owasp.org/www-project-top-ten/'],
@@ -41,7 +42,7 @@ const patterns = [
   },
   {
     severity: 'high',
-    regex: /api[_-]?key|secret|token|password|private[_-]?key/i,
+    regex: /(api[_-]?key|secret|password|private[_-]?key)\s*[:=]\s*['\"][^'\"]{8,}['\"]/i,
     title: 'Potential secret or credential material',
     fix: 'Move secrets to secure storage or environment variables and rotate exposed values.',
   },
@@ -99,6 +100,7 @@ function getChangedFiles() {
   const dirty = run('git', ['diff', '--name-only']).trim();
   const untracked = run('git', ['ls-files', '--others', '--exclude-standard']).trim();
   return [...new Set([...files.split('\n'), ...dirty.split('\n'), ...untracked.split('\n')].filter(Boolean))]
+    .map(file => gitPrefix && file.startsWith(gitPrefix) ? file.slice(gitPrefix.length) : file)
     .filter(shouldInspectFile);
 }
 

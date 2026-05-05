@@ -619,8 +619,67 @@ struct NimModelInfo {
     id: String,
 }
 
+#[derive(serde::Serialize)]
+struct ProjectAiContext {
+    root: String,
+    files: Vec<String>,
+    truncated: bool,
+}
+
 fn normalize_nim_base_url(base_url: &str) -> String {
     base_url.trim().trim_end_matches('/').to_string()
+}
+
+fn collect_project_files(
+    root: &Path,
+    dir: &Path,
+    files: &mut Vec<String>,
+    limit: usize,
+) -> Result<(), String> {
+    if files.len() >= limit {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        if files.len() >= limit {
+            return Ok(());
+        }
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if ignored_name(&name) {
+            continue;
+        }
+        if path.is_dir() {
+            collect_project_files(root, &path, files, limit)?;
+        } else if path.is_file() {
+            files.push(
+                path.strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn ai_project_context(
+    state: tauri::State<ProjectState>,
+    max_files: Option<usize>,
+) -> Result<ProjectAiContext, String> {
+    let root = project_root(&state)?;
+    let limit = max_files.unwrap_or(250).clamp(25, 1000);
+    let mut files = Vec::new();
+    collect_project_files(&root, &root, &mut files, limit + 1)?;
+    files.sort();
+    let truncated = files.len() > limit;
+    files.truncate(limit);
+    Ok(ProjectAiContext {
+        root: root.to_string_lossy().to_string(),
+        files,
+        truncated,
+    })
 }
 
 async fn load_nim_settings(app: &AppHandle) -> Result<AppSettings, String> {
@@ -1494,6 +1553,7 @@ pub fn run() {
             resize_terminal,
             save_settings,
             load_settings,
+            ai_project_context,
             nim_health_check,
             nim_chat_completion,
             start_lsp,

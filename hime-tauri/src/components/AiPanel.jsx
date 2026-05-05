@@ -6,6 +6,7 @@ function AiPanel({ activePath, activeFileContent, settings, hasNimCredentials, o
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [status, setStatus] = useState('Ready');
+  const [projectContext, setProjectContext] = useState(null);
 
   const canUseNim = Boolean(hasNimCredentials);
   const contextSummary = useMemo(() => {
@@ -13,6 +14,13 @@ function AiPanel({ activePath, activeFileContent, settings, hasNimCredentials, o
     const length = activeFileContent?.length || 0;
     return `${activePath} · ${length.toLocaleString()} characters`;
   }, [activePath, activeFileContent]);
+
+  const loadProjectContext = async () => {
+    if (!window.__TAURI_INTERNALS__) return null;
+    const context = await invoke('ai_project_context', { maxFiles: 250 });
+    setProjectContext(context);
+    return context;
+  };
 
   const sendPrompt = async () => {
     if (!prompt.trim() || isLoading) return;
@@ -26,15 +34,20 @@ function AiPanel({ activePath, activeFileContent, settings, hasNimCredentials, o
     }
 
     const userMessage = { role: 'user', content: prompt.trim() };
-    const fileContext = activePath
-      ? `\n\nActive file: ${activePath}\n\n${(activeFileContent || '').slice(0, 12000)}`
-      : '';
     setMessages(prev => [...prev, userMessage]);
     setPrompt('');
     setIsLoading(true);
-    setStatus('Thinking with NVIDIA NIM...');
+    setStatus('Collecting project context...');
 
     try {
+      const context = await loadProjectContext();
+      const projectFiles = context?.files?.length
+        ? `\n\nProject root: ${context.root}\nProject files${context.truncated ? ' (truncated)' : ''}:\n${context.files.map(file => `- ${file}`).join('\n')}`
+        : '\n\nProject files: unavailable.';
+      const fileContext = activePath
+        ? `\n\nActive file: ${activePath}\nActive file content:\n${(activeFileContent || '').slice(0, 12000)}`
+        : '';
+      setStatus('Thinking with NVIDIA NIM...');
       const response = await invoke('nim_chat_completion', {
         request: {
           model: settings.nim_model,
@@ -43,11 +56,11 @@ function AiPanel({ activePath, activeFileContent, settings, hasNimCredentials, o
           messages: [
             {
               role: 'system',
-              content: 'You are Hime Copilot, an IDE assistant. Be concise, practical, and do not invent project facts. When suggesting code edits, explain risks first.',
+              content: 'You are Hime Copilot, an IDE assistant embedded inside Hime Native. You are given real project context by the IDE, including a project file list and active file content when available. Do not claim that you lack file-system or project access when this context is provided. If the user asks to list files, answer from the provided Project files list. Be concise, practical, and do not invent files that are not in context. When suggesting code edits, explain risks first.',
             },
             {
               role: 'user',
-              content: `${userMessage.content}${fileContext}`,
+              content: `${userMessage.content}${projectFiles}${fileContext}`,
             },
           ],
         },
@@ -83,6 +96,9 @@ function AiPanel({ activePath, activeFileContent, settings, hasNimCredentials, o
         <button onClick={onOpenSettings}>Settings</button>
       </div>
       <p className="settings-hint">NVIDIA NIM powered assistant. Context: {contextSummary}</p>
+      {projectContext?.files?.length > 0 && (
+        <p className="settings-hint">Project context loaded: {projectContext.files.length} file(s){projectContext.truncated ? ' (truncated)' : ''}.</p>
+      )}
       <div className="ai-actions">
         <button onClick={testConnection} disabled={isLoading || !canUseNim}>Test NIM</button>
         <button onClick={() => setMessages([])} disabled={isLoading || messages.length === 0}>Clear</button>
