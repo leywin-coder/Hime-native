@@ -1,6 +1,7 @@
+use futures_util::StreamExt;
 use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -71,6 +72,9 @@ impl WatcherState {
         }
     }
 }
+
+const KEYRING_SERVICE: &str = "hime-tauri-nvidia-nim";
+const KEYRING_USER: &str = "default";
 
 struct TaskState {
     running: Arc<Mutex<HashMap<String, u32>>>,
@@ -563,7 +567,11 @@ fn default_app_settings() -> AppSettings {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
+fn save_settings(app: AppHandle, mut settings: AppSettings) -> Result<(), String> {
+    if !settings.nim_api_key.trim().is_empty() {
+        save_nim_api_key(settings.nim_api_key.clone())?;
+        settings.nim_api_key.clear();
+    }
     let path = app
         .path()
         .app_local_data_dir()
@@ -587,7 +595,169 @@ fn load_settings(app: AppHandle) -> Result<AppSettings, String> {
         return Ok(default_app_settings());
     }
     let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    serde_json::from_str(&content).map_err(|e| e.to_string())
+    let mut settings: AppSettings = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+    if settings.nim_api_key.trim().is_empty() {
+        settings.nim_api_key = load_nim_api_key_from_keyring().unwrap_or_default();
+    }
+    Ok(settings)
+}
+
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct ConversationMessage {
+    role: String,
+    content: String,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct ConversationRecord {
+    id: String,
+    title: String,
+    messages: Vec<ConversationMessage>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(serde::Serialize)]
+struct ProjectFileContent {
+    path: String,
+    content: String,
+    truncated: bool,
+}
+
+#[derive(serde::Serialize)]
+struct CheckRunOutput {
+    command: String,
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SaveConversationRequest {
+    id: Option<String>,
+    title: Option<String>,
+    messages: Vec<ConversationMessage>,
+}
+
+fn now_timestamp() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_else(|_| "0".into())
+}
+
+fn keyring_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())
+}
+
+fn load_nim_api_key_from_keyring() -> Option<String> {
+    keyring_entry().ok().and_then(|entry| entry.get_password().ok())
+}
+
+#[tauri::command]
+fn save_nim_api_key(api_key: String) -> Result<(), String> {
+    let entry = keyring_entry()?;
+    if api_key.trim().is_empty() {
+        match entry.delete_credential() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let message = err.to_string();
+                if message.to_ascii_lowercase().contains("not found") {
+                    Ok(())
+                } else {
+                    Err(message)
+                }
+            }
+        }
+    } else {
+        entry.set_password(api_key.trim()).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn has_nim_api_key(app: AppHandle) -> Result<bool, String> {
+    let settings = load_settings(app)?;
+    Ok(load_nim_api_key_from_keyring()
+        .or_else(|| (!settings.nim_api_key.trim().is_empty()).then(|| settings.nim_api_key))
+        .is_some())
+}
+
+#[tauri::command]
+fn copilot_read_project_files(
+    state: tauri::State<ProjectState>,
+    paths: Vec<String>,
+    max_bytes_per_file: Option<usize>,
+) -> Result<Vec<ProjectFileContent>, String> {
+    let limit = max_bytes_per_file.unwrap_or(64 * 1024).clamp(1024, 512 * 1024);
+    paths.into_iter().map(|path| {
+        let resolved = resolve_path_for_read(&state, path.clone())?;
+        if !resolved.is_file() { return Err(format!("{path} is not a file")); }
+        let bytes = fs::read(&resolved).map_err(|e| e.to_string())?;
+        let truncated = bytes.len() > limit;
+        let slice = if truncated { &bytes[..limit] } else { &bytes[..] };
+        Ok(ProjectFileContent { path, content: String::from_utf8_lossy(slice).to_string(), truncated })
+    }).collect()
+}
+
+#[tauri::command]
+fn copilot_run_checks(state: tauri::State<ProjectState>, commands: Option<Vec<String>>) -> Result<Vec<CheckRunOutput>, String> {
+    let root = project_root(&state)?;
+    let commands = commands.unwrap_or_else(|| {
+        if root.join("src-tauri/Cargo.toml").exists() { vec!["cd src-tauri && cargo check".into()] }
+        else if root.join("Cargo.toml").exists() { vec!["cargo check".into()] }
+        else if root.join("package.json").exists() { vec!["npm run check".into()] }
+        else { vec!["echo 'No known check command detected'".into()] }
+    });
+    commands.into_iter().map(|command| {
+        let output = if cfg!(windows) { Command::new("cmd").args(["/C", &command]).current_dir(&root).output() }
+        else { Command::new("sh").args(["-lc", &command]).current_dir(&root).output() }
+        .map_err(|e| e.to_string())?;
+        Ok(CheckRunOutput { command, code: output.status.code(), stdout: String::from_utf8_lossy(&output.stdout).to_string(), stderr: String::from_utf8_lossy(&output.stderr).to_string() })
+    }).collect()
+}
+
+fn conversations_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("copilot-conversations.json"))
+}
+
+fn read_conversations(app: &AppHandle) -> Result<Vec<ConversationRecord>, String> {
+    let path = conversations_path(app)?;
+    if !path.exists() { return Ok(Vec::new()); }
+    serde_json::from_str(&fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+fn write_conversations(app: &AppHandle, items: &[ConversationRecord]) -> Result<(), String> {
+    fs::write(conversations_path(app)?, serde_json::to_string_pretty(items).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_copilot_conversations(app: AppHandle) -> Result<Vec<ConversationRecord>, String> { read_conversations(&app) }
+
+#[tauri::command]
+fn save_copilot_conversation(app: AppHandle, request: SaveConversationRequest) -> Result<ConversationRecord, String> {
+    let mut items = read_conversations(&app)?;
+    let now = now_timestamp();
+    let id = request.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let title = request.title.unwrap_or_else(|| request.messages.iter().find(|m| m.role == "user").map(|m| m.content.chars().take(60).collect()).unwrap_or_else(|| "Untitled conversation".into()));
+    let mut record = ConversationRecord { id: id.clone(), title, messages: request.messages, created_at: now.clone(), updated_at: now };
+    if let Some(existing) = items.iter_mut().find(|item| item.id == id) {
+        record.created_at = existing.created_at.clone();
+        *existing = record.clone();
+    } else { items.push(record.clone()); }
+    write_conversations(&app, &items)?;
+    Ok(record)
+}
+
+#[tauri::command]
+fn delete_copilot_conversation(app: AppHandle, id: String) -> Result<(), String> {
+    let mut items = read_conversations(&app)?;
+    items.retain(|item| item.id != id);
+    write_conversations(&app, &items)
 }
 
 #[derive(serde::Deserialize)]
@@ -623,7 +793,34 @@ struct NimModelInfo {
 struct ProjectAiContext {
     root: String,
     files: Vec<String>,
+    chunks: Vec<ProjectContextChunk>,
+    symbols: Vec<ProjectContextSymbol>,
+    imports: Vec<ProjectContextImport>,
     truncated: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ProjectContextChunk {
+    path: String,
+    start_line: usize,
+    end_line: usize,
+    score: usize,
+    text: String,
+}
+
+#[derive(serde::Serialize)]
+struct ProjectContextSymbol {
+    path: String,
+    line: usize,
+    kind: String,
+    name: String,
+}
+
+#[derive(serde::Serialize)]
+struct ProjectContextImport {
+    path: String,
+    line: usize,
+    text: String,
 }
 
 fn normalize_nim_base_url(base_url: &str) -> String {
@@ -663,6 +860,151 @@ fn collect_project_files(
     Ok(())
 }
 
+fn is_retrievable_source(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some(
+            "rs" | "js" | "jsx" | "ts" | "tsx" | "py" | "go" | "java" | "kt" | "swift"
+                | "c" | "cc" | "cpp" | "h" | "hpp" | "cs" | "php" | "rb" | "vue" | "svelte"
+                | "css" | "scss" | "html" | "md" | "toml" | "json" | "yaml" | "yml"
+        )
+    )
+}
+
+fn symbol_from_line(trimmed: &str) -> Option<(String, String)> {
+    let patterns = [
+        ("fn ", "function"),
+        ("pub fn ", "function"),
+        ("async fn ", "function"),
+        ("function ", "function"),
+        ("class ", "class"),
+        ("struct ", "struct"),
+        ("enum ", "enum"),
+        ("interface ", "interface"),
+        ("type ", "type"),
+        ("const ", "constant"),
+        ("let ", "binding"),
+        ("export function ", "function"),
+        ("export default function ", "function"),
+    ];
+    for (prefix, kind) in patterns {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let name = rest
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$' || c == '-'))
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !name.is_empty() {
+                return Some((kind.to_string(), name));
+            }
+        }
+    }
+    None
+}
+
+fn is_import_line(trimmed: &str) -> bool {
+    trimmed.starts_with("use ")
+        || trimmed.starts_with("import ")
+        || trimmed.starts_with("from ")
+        || trimmed.starts_with("#include")
+        || trimmed.starts_with("require(")
+        || trimmed.starts_with("const ") && trimmed.contains(" require(")
+}
+
+fn score_source_path(path: &str) -> usize {
+    let lower = path.to_ascii_lowercase();
+    let mut score: usize = 1;
+    if lower.contains("src/") || lower.starts_with("src") {
+        score += 3;
+    }
+    if lower.contains("app") || lower.contains("main") || lower.contains("lib") || lower.contains("index") {
+        score += 3;
+    }
+    if lower.contains("test") || lower.contains("spec") || lower.contains("lock") {
+        score = score.saturating_sub(1);
+    }
+    score
+}
+
+fn collect_retrieval_context(
+    root: &Path,
+    files: &[String],
+) -> (Vec<ProjectContextChunk>, Vec<ProjectContextSymbol>, Vec<ProjectContextImport>) {
+    let mut chunks = Vec::new();
+    let mut symbols = Vec::new();
+    let mut imports = Vec::new();
+    let mut seen_imports = HashSet::new();
+
+    for relative in files.iter().take(400) {
+        let path = root.join(relative);
+        if !is_retrievable_source(&path) {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if content.len() > 250_000 {
+            continue;
+        }
+
+        let mut first_nonblank = None;
+        let mut chunk_lines = Vec::new();
+        let mut symbol_hits = 0usize;
+        let mut import_hits = 0usize;
+        for (idx, line) in content.lines().enumerate() {
+            let line_number = idx + 1;
+            let trimmed = line.trim();
+            if first_nonblank.is_none() && !trimmed.is_empty() {
+                first_nonblank = Some(line_number);
+            }
+            if let Some((kind, name)) = symbol_from_line(trimmed) {
+                symbol_hits += 1;
+                if symbols.len() < 300 {
+                    symbols.push(ProjectContextSymbol {
+                        path: relative.clone(),
+                        line: line_number,
+                        kind,
+                        name,
+                    });
+                }
+            }
+            if is_import_line(trimmed) {
+                import_hits += 1;
+                let key = format!("{}:{}", relative, trimmed);
+                if imports.len() < 250 && seen_imports.insert(key) {
+                    imports.push(ProjectContextImport {
+                        path: relative.clone(),
+                        line: line_number,
+                        text: trimmed.chars().take(220).collect(),
+                    });
+                }
+            }
+            if chunk_lines.join("\n").len() < 1400 && !trimmed.is_empty() {
+                chunk_lines.push(line);
+            }
+        }
+
+        if !chunk_lines.is_empty() {
+            let start_line = first_nonblank.unwrap_or(1);
+            let end_line = start_line + chunk_lines.len().saturating_sub(1);
+            chunks.push(ProjectContextChunk {
+                path: relative.clone(),
+                start_line,
+                end_line,
+                score: score_source_path(relative) + symbol_hits + import_hits,
+                text: chunk_lines.join("\n").chars().take(1600).collect(),
+            });
+        }
+    }
+
+    chunks.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+    chunks.truncate(24);
+    symbols.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    imports.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
+    (chunks, symbols, imports)
+}
+
 #[tauri::command]
 fn ai_project_context(
     state: tauri::State<ProjectState>,
@@ -675,9 +1017,13 @@ fn ai_project_context(
     files.sort();
     let truncated = files.len() > limit;
     files.truncate(limit);
+    let (chunks, symbols, imports) = collect_retrieval_context(&root, &files);
     Ok(ProjectAiContext {
         root: root.to_string_lossy().to_string(),
         files,
+        chunks,
+        symbols,
+        imports,
         truncated,
     })
 }
@@ -759,6 +1105,70 @@ async fn nim_chat_completion(app: AppHandle, request: NimChatRequest) -> Result<
         .unwrap_or("")
         .to_string();
     Ok(NimChatResponse { content })
+}
+
+
+#[tauri::command]
+async fn nim_chat_completion_stream(
+    app: AppHandle,
+    request_id: String,
+    request: NimChatRequest,
+) -> Result<(), String> {
+    let settings = load_nim_settings(&app).await?;
+    if settings.nim_api_key.trim().is_empty() {
+        return Err("NVIDIA NIM API key is not configured. Open Settings > AI Copilot.".into());
+    }
+    let url = format!("{}/chat/completions", normalize_nim_base_url(&settings.nim_base_url));
+    let messages = request.messages.into_iter()
+        .map(|message| serde_json::json!({ "role": message.role, "content": message.content }))
+        .collect::<Vec<_>>();
+    let body = serde_json::json!({
+        "model": request.model.unwrap_or(settings.nim_model),
+        "messages": messages,
+        "temperature": request.temperature.unwrap_or(settings.nim_temperature),
+        "max_tokens": request.max_output_length.unwrap_or(settings.nim_max_output_length),
+        "stream": true,
+    });
+    let response = reqwest::Client::new()
+        .post(url)
+        .bearer_auth(settings.nim_api_key.trim())
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("NIM chat stream failed: {status} {text}"));
+    }
+    let mut stream = response.bytes_stream();
+    let mut pending = String::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        pending.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(idx) = pending.find('\n') {
+            let line = pending[..idx].trim().to_string();
+            pending = pending[idx + 1..].to_string();
+            if !line.starts_with("data:") { continue; }
+            let data = line.trim_start_matches("data:").trim();
+            if data == "[DONE]" {
+                let _ = app.emit("nim-chat-complete", serde_json::json!({ "request_id": request_id }));
+                return Ok(());
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else { continue; };
+            let delta = value.get("choices")
+                .and_then(|choices| choices.get(0))
+                .and_then(|choice| choice.get("delta"))
+                .and_then(|delta| delta.get("content"))
+                .and_then(|content| content.as_str())
+                .unwrap_or("");
+            if !delta.is_empty() {
+                let _ = app.emit("nim-chat-delta", serde_json::json!({ "request_id": request_id, "delta": delta }));
+            }
+        }
+    }
+    let _ = app.emit("nim-chat-complete", serde_json::json!({ "request_id": request_id }));
+    Ok(())
 }
 
 #[tauri::command]
@@ -1527,6 +1937,8 @@ pub fn run() {
             start_file_watcher,
             stop_file_watcher,
             search_project,
+            copilot_read_project_files,
+            copilot_run_checks,
             git_status,
             git_diff,
             git_diff_content,
@@ -1547,15 +1959,21 @@ pub fn run() {
             send_debug_request,
             load_workspace_session,
             save_workspace_session,
+            list_copilot_conversations,
+            save_copilot_conversation,
+            delete_copilot_conversation,
             start_terminal,
             stop_terminal,
             write_to_terminal,
             resize_terminal,
             save_settings,
             load_settings,
+            save_nim_api_key,
+            has_nim_api_key,
             ai_project_context,
             nim_health_check,
             nim_chat_completion,
+            nim_chat_completion_stream,
             start_lsp,
             start_lsp_session,
             stop_lsp,

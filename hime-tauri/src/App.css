@@ -769,6 +769,37 @@ body {
   gap: 8px;
 }
 
+.ai-actions.wrap {
+  flex-wrap: wrap;
+}
+
+.ai-tool-row {
+  display: flex;
+  gap: 6px;
+}
+
+.ai-tool-row input {
+  background: var(--window-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-color);
+  flex: 1;
+  font-size: 12px;
+  min-width: 0;
+  padding: 6px 8px;
+}
+
+.ai-tool-row button,
+.ai-diff-preview button {
+  background: var(--sidebar-hover);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-color);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 6px 9px;
+}
+
 .ai-chat-log {
   display: flex;
   flex: 1;
@@ -792,6 +823,32 @@ body {
   color: var(--text-color);
   font-family: inherit;
   margin: 6px 0 0;
+  white-space: pre-wrap;
+}
+
+.ai-message.tool {
+  background: color-mix(in srgb, var(--sidebar-hover) 70%, transparent);
+}
+
+.ai-diff-preview,
+.ai-edit-card {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+
+.ai-edit-card pre {
+  background: var(--window-bg);
+  border-radius: 6px;
+  color: var(--text-color);
+  font-size: 11px;
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 8px;
   white-space: pre-wrap;
 }
 

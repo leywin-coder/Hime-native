@@ -84,6 +84,7 @@ const ignoredReviewPaths = new Set([
   output,
   'docs/VIBE_INSPECTOR.md',
   'scripts/vibe-inspector.mjs',
+  'TODO.md',
 ]);
 
 function shouldInspectFile(file) {

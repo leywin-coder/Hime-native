@@ -104,6 +104,8 @@ function App() {
   const activeLanguageServer = useRef(null);
   const isResizingSidebar = useRef(false);
   const isResizingTerminal = useRef(false);
+  const copilotStateRef = useRef({ lastStartedAt: 0, sequence: 0, cacheKey: '', cacheValue: '' });
+  const copilotProviderDisposableRef = useRef(null);
 
   const activePath = activeTabIndex >= 0 ? openFiles[activeTabIndex].path : null;
   const activeFile = activeTabIndex >= 0 ? openFiles[activeTabIndex] : null;
@@ -127,6 +129,74 @@ function App() {
     const id = `${Date.now()}-${Math.random()}`;
     setToasts(prev => [...prev, { id, title, message, type, action }].slice(-4));
     setTimeout(() => setToasts(prev => prev.filter(toast => toast.id !== id)), 3500);
+  };
+
+  const stripCodeFences = (value = '') => value
+    .replace(/^```[\w-]*\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+
+  const invokeNimChat = async (messages, overrides = {}) => {
+    if (!window.__TAURI_INTERNALS__) {
+      throw new Error('AI Copilot requires the Tauri desktop runtime.');
+    }
+    const response = await invoke('nim_chat_completion', {
+      request: {
+        messages,
+        max_output_length: overrides.maxOutputLength ?? settings.nim_max_output_length,
+        temperature: overrides.temperature ?? settings.nim_temperature,
+      }
+    });
+    return response?.content || '';
+  };
+
+  const buildCopilotPrompt = (model, position) => {
+    const text = model.getValue();
+    const offset = model.getOffsetAt(position);
+    const before = text.slice(Math.max(0, offset - 4000), offset);
+    const after = text.slice(offset, Math.min(text.length, offset + 1200));
+    return [
+      { role: 'system', content: 'You are Hime Copilot. Return only the code that should be inserted at the cursor. No markdown fences, no explanation. Keep completions concise, usually one line or a small block.' },
+      { role: 'user', content: `File: ${model.uri.fsPath || model.uri.path}\nLanguage: ${model.getLanguageId()}\n\nBefore cursor:\n${before}\n\nAfter cursor:\n${after}\n\nComplete at the cursor.` }
+    ];
+  };
+
+  const getEditorSelectionPayload = () => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    const selection = editor?.getSelection();
+    if (!editor || !model || !selection || selection.isEmpty()) return null;
+    return { editor, model, selection, text: model.getValueInRange(selection) };
+  };
+
+  const runSelectionAiCommand = async (kind) => {
+    const payload = getEditorSelectionPayload();
+    if (!payload) {
+      notify('Select code first', 'Highlight code before running Explain, Fix, or Refactor.', 'warning');
+      return;
+    }
+    const instructions = {
+      explain: 'Explain the selected code clearly and concisely. Do not rewrite it.',
+      fix: 'Return a corrected version of the selected code only. No markdown fences or explanation.',
+      refactor: 'Return a refactored version of the selected code only. Preserve behavior. No markdown fences or explanation.',
+    };
+    notify(`Copilot ${kind}`, 'Sending selected code to NIM...', 'info');
+    try {
+      const content = await invokeNimChat([
+        { role: 'system', content: `You are Hime Copilot. ${instructions[kind]}` },
+        { role: 'user', content: `File: ${payload.model.uri.fsPath || payload.model.uri.path}\nLanguage: ${payload.model.getLanguageId()}\n\nSelected code:\n${payload.text}` }
+      ], { maxOutputLength: kind === 'explain' ? 700 : settings.nim_max_output_length });
+      const cleaned = stripCodeFences(content);
+      if (kind === 'explain') {
+        notify('Copilot explanation', cleaned.slice(0, 260), 'success');
+        return;
+      }
+      payload.editor.executeEdits(`hime-copilot-${kind}`, [{ range: payload.selection, text: cleaned, forceMoveMarkers: true }]);
+      payload.editor.focus();
+      notify(`Copilot ${kind} applied`, 'Selected code was replaced with the AI result.', 'success');
+    } catch (error) {
+      notify(`Copilot ${kind} failed`, String(error), 'error');
+    }
   };
 
   const rememberProject = useCallback((path) => {
@@ -871,6 +941,10 @@ function App() {
     if (settings.font_size) {
       editor.updateOptions({ fontSize: settings.font_size });
     }
+    editor.updateOptions({
+      inlineSuggest: { enabled: true, mode: 'subword', showToolbar: 'onHover' },
+      suggest: { preview: true },
+    });
     
     let monacoTheme = 'hime-darcula';
     if (settings.theme === 'light') {
@@ -883,6 +957,45 @@ function App() {
 
     // Register Completion Providers for all supported languages
     const languages = ['rust', 'javascript', 'typescript', 'html', 'css', 'json', 'markdown', 'toml'];
+    if (!copilotProviderDisposableRef.current) {
+      copilotProviderDisposableRef.current = monaco.languages.registerInlineCompletionsProvider(languages, {
+        provideInlineCompletions: async (model, position, context, token) => {
+          if (!window.__TAURI_INTERNALS__ || !model || model.isDisposed()) return { items: [] };
+          const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+          if (!linePrefix.trim() || /\s$/.test(linePrefix)) return { items: [] };
+
+          const state = copilotStateRef.current;
+          const key = `${model.uri.toString()}:${model.getVersionId?.()}:${position.lineNumber}:${position.column}`;
+          if (state.cacheKey === key && state.cacheValue) {
+            return { items: [{ insertText: state.cacheValue, range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column) }] };
+          }
+
+          const now = Date.now();
+          const waitMs = Math.max(0, 750 - (now - state.lastStartedAt));
+          if (waitMs > 0) {
+            await new Promise(resolve => setTimeout(resolve, waitMs));
+            if (token.isCancellationRequested) return { items: [] };
+          }
+          state.lastStartedAt = Date.now();
+          const sequence = ++state.sequence;
+
+          try {
+            const content = stripCodeFences(await invokeNimChat(buildCopilotPrompt(model, position), { maxOutputLength: 96, temperature: 0.1 }));
+            if (token.isCancellationRequested || sequence !== copilotStateRef.current.sequence || !content) return { items: [] };
+            const currentPrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+            if (currentPrefix !== linePrefix) return { items: [] };
+            const insertText = content.replace(/^\s*\n/, '');
+            state.cacheKey = key;
+            state.cacheValue = insertText;
+            return { items: [{ insertText, range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column) }] };
+          } catch (error) {
+            console.debug('Copilot inline completion unavailable:', error);
+            return { items: [] };
+          }
+        },
+        freeInlineCompletions: () => {}
+      });
+    }
     languages.forEach(lang => {
       if (registeredLanguages.current.has(lang)) return;
       
@@ -1019,6 +1132,7 @@ function App() {
 
     // Add Save Command (Ctrl+S / Cmd+S)
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, handleSave);
+    editor.addCommand(monaco.KeyCode.Tab, () => editor.trigger('hime-copilot', 'editor.action.inlineSuggest.commit'), 'inlineSuggestionVisible && !editorTextFocus || inlineSuggestionVisible');
   };
 
   const handleFontChange = (newSize) => {
@@ -1175,6 +1289,10 @@ function App() {
         { label: 'Copy Line Down', shortcut: 'Shift+Alt+Down', action: () => editorRef.current?.trigger('actions', 'editor.action.copyLinesDownAction') },
         { label: 'Move Line Up', shortcut: 'Alt+Up', action: () => editorRef.current?.trigger('actions', 'editor.action.moveLinesUpAction') },
         { label: 'Move Line Down', shortcut: 'Alt+Down', action: () => editorRef.current?.trigger('actions', 'editor.action.moveLinesDownAction') },
+        { type: 'divider' },
+        { label: 'Copilot: Explain Selection', action: () => runSelectionAiCommand('explain') },
+        { label: 'Copilot: Fix Selection', action: () => runSelectionAiCommand('fix') },
+        { label: 'Copilot: Refactor Selection', action: () => runSelectionAiCommand('refactor') },
       ]
     },
     view: {
@@ -1240,6 +1358,9 @@ function App() {
     { icon: '▶️', label: 'Tasks: npm run build', detail: 'Run frontend build', action: () => { setTaskCommand('npm run build'); runTask('npm run build'); } },
     { icon: '▶️', label: 'Tasks: cargo check', detail: 'Run Rust check', action: () => { setTaskCommand('cd src-tauri && cargo check'); runTask('cd src-tauri && cargo check'); } },
     { icon: '✨', label: `Editor: ${formatOnSave ? 'Disable' : 'Enable'} Format On Save`, detail: 'Toggle format before saving', action: () => setFormatOnSave(v => !v) },
+    { icon: '🤖', label: 'Copilot: Explain Selection', detail: 'Explain highlighted code with NIM', action: () => runSelectionAiCommand('explain') },
+    { icon: '🤖', label: 'Copilot: Fix Selection', detail: 'Replace highlighted code with an AI fix', action: () => runSelectionAiCommand('fix') },
+    { icon: '🤖', label: 'Copilot: Refactor Selection', detail: 'Replace highlighted code with an AI refactor', action: () => runSelectionAiCommand('refactor') },
     { icon: '🐞', label: 'Debug: Start Session', detail: 'Start DAP scaffold session', action: startDebug },
     { icon: '🖥️', label: 'Terminal: Clear', detail: 'Clear integrated terminal', action: () => writeToTerminal('clear\r') },
     { icon: '🖥️', label: 'Terminal: Show', detail: 'Expand terminal panel', action: () => setTerminalHeight(200) },
