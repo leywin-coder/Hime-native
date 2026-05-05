@@ -773,7 +773,8 @@ function App() {
       // Sidebar Toggle (Ctrl+B)
       if ((e.ctrlKey || e.metaKey) && e.key === 'b') {
         e.preventDefault();
-        if (sidebarCollapsed) {
+        if (activePanel !== 'explorer' || sidebarCollapsed) {
+          setActivePanel('explorer');
           setSidebarWidth(lastSidebarWidth);
           setSidebarCollapsed(false);
         } else {
@@ -1502,16 +1503,12 @@ function App() {
       {/* Tool Strip */}
       <div className="tool-strip">
         <div 
-          className={`tool-strip-icon ${!sidebarCollapsed ? 'active' : ''}`} 
-          title="Toggle Explorer (Ctrl+B)"
+          className={`tool-strip-icon ${activePanel === 'explorer' && !sidebarCollapsed ? 'active' : ''}`} 
+          title="Explorer / Project Files (Ctrl+B)"
           onClick={() => {
-            if (sidebarCollapsed) {
-              setSidebarWidth(lastSidebarWidth);
-              setSidebarCollapsed(false);
-            } else {
-              setLastSidebarWidth(sidebarWidth);
-              setSidebarCollapsed(true);
-            }
+            setActivePanel('explorer');
+            setSidebarWidth(lastSidebarWidth);
+            setSidebarCollapsed(false);
           }}
         >
           📁
