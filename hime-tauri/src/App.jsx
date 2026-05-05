@@ -6,6 +6,7 @@ import "./App.css";
 import TerminalComponent from "./components/Terminal";
 import TreeItem from "./components/TreeItem";
 import CommandPalette from "./components/CommandPalette";
+import Toasts from "./components/Toasts";
 import { getIconFromExtension, getLanguageFromExtension } from "./utils/language";
 import SettingsPanel from "./components/SettingsPanel";
 import KeyboardShortcutsPanel from "./components/KeyboardShortcutsPanel";
@@ -55,6 +56,7 @@ function App() {
   const [activeTerminalId, setActiveTerminalId] = useState('default');
   const [debugSession, setDebugSession] = useState(null);
   const [debugEvents, setDebugEvents] = useState([]);
+  const [toasts, setToasts] = useState([]);
 
   const effectiveSidebarWidth = sidebarCollapsed ? 0 : sidebarWidth;
   const effectiveTerminalHeight = terminalCollapsed ? 0 : terminalHeight;
@@ -85,6 +87,12 @@ function App() {
 
   const activePath = activeTabIndex >= 0 ? openFiles[activeTabIndex].path : null;
 
+  const notify = (title, message = '', type = 'info') => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setToasts(prev => [...prev, { id, title, message, type }].slice(-4));
+    setTimeout(() => setToasts(prev => prev.filter(toast => toast.id !== id)), 3500);
+  };
+
   const languageServers = {
     rust: { command: 'rust-analyzer', extensions: ['rs'] },
     typescript: { command: 'typescript-language-server', args: ['--stdio'], extensions: ['ts', 'tsx', 'js', 'jsx'] },
@@ -110,8 +118,14 @@ function App() {
     try {
       const diff = await invoke('git_diff', { path });
       setGitDiffText(diff);
-      setGitOriginal('');
-      setGitModified(diff);
+      if (path) {
+        const content = await invoke('git_diff_content', { path });
+        setGitOriginal(content.original);
+        setGitModified(content.modified);
+      } else {
+        setGitOriginal('');
+        setGitModified(diff);
+      }
       setShowGitDiffEditor(true);
       setActivePanel('source');
     } catch (error) {
@@ -135,9 +149,11 @@ function App() {
     setActivePanel('tasks');
     try {
       await invoke('run_task_stream', { command });
+      notify('Task started', command, 'info');
     } catch (error) {
       setTaskOutput({ code: -1, stdout: '', stderr: String(error) });
       setIsTaskRunning(false);
+      notify('Task failed to start', String(error), 'error');
     }
   };
 
@@ -608,8 +624,10 @@ function App() {
       setOpenFiles(prev => prev.map(f => 
         f.path === path ? { ...f, isDirty: false } : f
       ));
+      notify('Saved', path, 'success');
     } catch (error) {
       console.error("Failed to save file:", error);
+      notify('Save failed', String(error), 'error');
       alert(`Error saving file: ${error}`);
     }
   };
@@ -1212,6 +1230,7 @@ function App() {
         mode={paletteMode}
         onSelect={handleFileClick}
       />
+      <Toasts toasts={toasts} onDismiss={(id) => setToasts(prev => prev.filter(toast => toast.id !== id))} />
       
       {/* Top Menu Bar */}
       <div className="top-menu-bar">

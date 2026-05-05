@@ -634,6 +634,12 @@ struct TaskOutput {
     stderr: String,
 }
 
+#[derive(serde::Serialize)]
+struct GitDiffContent {
+    original: String,
+    modified: String,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct WorkspaceSession {
     open_files: Vec<String>,
@@ -751,6 +757,24 @@ fn git_diff(state: tauri::State<ProjectState>, path: Option<String>) -> Result<S
     }
     let output = cmd.output().map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+#[tauri::command]
+fn git_diff_content(state: tauri::State<ProjectState>, path: String) -> Result<GitDiffContent, String> {
+    ensure_safe_relative_path(&path)?;
+    let root = project_root(&state)?;
+    let original_output = Command::new("git")
+        .args(["show", &format!("HEAD:{path}")])
+        .current_dir(&root)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let original = if original_output.status.success() {
+        String::from_utf8_lossy(&original_output.stdout).to_string()
+    } else {
+        String::new()
+    };
+    let modified = fs::read_to_string(root.join(path)).unwrap_or_default();
+    Ok(GitDiffContent { original, modified })
 }
 
 #[tauri::command]
@@ -961,6 +985,7 @@ pub fn run() {
             search_project,
             git_status,
             git_diff,
+            git_diff_content,
             run_task,
             run_task_stream,
             detect_tasks,
