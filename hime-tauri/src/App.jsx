@@ -913,7 +913,14 @@ function App() {
     try {
       const path = await invoke("open_file_picker");
       if (path && path !== "Cancelled") {
-        setProjectRoot(path);
+        await invoke("set_project_root", { path });
+        await fetchTree();
+        setOpenFiles([]);
+        setActiveTabIndex(-1);
+        editorRef.current?.setModel(null);
+        modelsRef.current.forEach(model => model.dispose());
+        modelsRef.current.clear();
+        handleSettingsChange({ ...settings, last_project: path });
       }
     } catch (e) { console.error(e); }
   };
@@ -939,9 +946,15 @@ function App() {
     }
   };
 
+  const writeToTerminal = (data) => {
+    if (window.__TAURI_INTERNALS__) {
+      invoke("write_to_terminal", { data }).catch(console.error);
+    }
+  };
+
   const handleRunFile = () => {
     const file = openFiles[activeTabIndex];
-    if (file && terminalRef.current) {
+    if (file) {
       // Logic to run based on extension
       const ext = file.path.split('.').pop();
       let cmd = "";
@@ -951,9 +964,7 @@ function App() {
       
       if (cmd) {
         setTerminalHeight(200);
-        setTimeout(() => {
-          terminalRef.current.writeToPty(cmd + "\r");
-        }, 100);
+        setTimeout(() => writeToTerminal(cmd + "\r"), 100);
       } else {
         alert("No run configuration for this file type");
       }
@@ -1040,7 +1051,7 @@ function App() {
       label: 'Terminal',
       items: [
         { label: 'New Terminal', shortcut: 'Ctrl+Shift+`', action: () => { setTerminalHeight(200); } },
-        { label: 'Clear Terminal', action: () => { if (terminalRef.current) terminalRef.current.writeToPty("clear\r"); } },
+        { label: 'Clear Terminal', action: () => writeToTerminal("clear\r") },
       ]
     },
     help: {

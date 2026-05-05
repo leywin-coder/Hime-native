@@ -64,6 +64,7 @@ const TerminalComponent = () => {
                 if (unlistenPromise) {
                     unlistenPromise.then(f => f && f());
                 }
+                invoke("stop_terminal").catch(console.error);
                 term.dispose();
             };
         } else {

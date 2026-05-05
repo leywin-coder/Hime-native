@@ -1,81 +1,207 @@
-// --- HIME NATIVE RUST LESSON #4: OWNERSHIP & CLONING ---
+use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use portable_pty::{native_pty_system, CommandBuilder, PtySize, PtyPair};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
-use std::io::{BufRead, BufReader, Read, Write};
 
 struct TerminalState {
-    pty_pair: Arc<Mutex<PtyPair>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    child: Arc<Mutex<Box<dyn portable_pty::Child + Send>>>,
+    pty_pair: Arc<Mutex<Option<PtyPair>>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    child: Arc<Mutex<Option<Box<dyn portable_pty::Child + Send>>>>,
+}
+
+impl TerminalState {
+    fn new() -> Self {
+        Self {
+            pty_pair: Arc::new(Mutex::new(None)),
+            writer: Arc::new(Mutex::new(None)),
+            child: Arc::new(Mutex::new(None)),
+        }
+    }
 }
 
 struct LspState {
-    child: Arc<Mutex<std::process::Child>>,
-    stdin: Arc<Mutex<std::process::ChildStdin>>,
+    child: Arc<Mutex<Option<std::process::Child>>>,
+    stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
     next_id: AtomicU32,
 }
 
+impl LspState {
+    fn new() -> Self {
+        Self {
+            child: Arc::new(Mutex::new(None)),
+            stdin: Arc::new(Mutex::new(None)),
+            next_id: AtomicU32::new(1),
+        }
+    }
+}
+
 struct ProjectState {
-    root: Mutex<String>,
+    root: Mutex<PathBuf>,
+}
+
+fn canonical_existing(path: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(path).map_err(|e| format!("{}: {}", path.display(), e))
+}
+
+fn ensure_safe_relative_path(path: &str) -> Result<&Path, String> {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        return Err("Absolute paths are not allowed. Select a project root first.".into());
+    }
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Parent directory traversal is not allowed.".into());
+    }
+    Ok(p)
+}
+
+fn project_root(state: &tauri::State<ProjectState>) -> Result<PathBuf, String> {
+    state
+        .root
+        .lock()
+        .map_err(|e| e.to_string())
+        .map(|p| p.clone())
+}
+
+fn resolve_path_for_read(
+    state: &tauri::State<ProjectState>,
+    path: String,
+) -> Result<PathBuf, String> {
+    let relative = ensure_safe_relative_path(&path)?;
+    let root = project_root(state)?;
+    let resolved = if path == "." || path.is_empty() {
+        root.clone()
+    } else {
+        root.join(relative)
+    };
+    let canonical = canonical_existing(&resolved)?;
+    if canonical.starts_with(&root) {
+        Ok(canonical)
+    } else {
+        Err("Resolved path is outside the selected project root.".into())
+    }
+}
+
+fn resolve_path_for_write(
+    state: &tauri::State<ProjectState>,
+    path: String,
+) -> Result<PathBuf, String> {
+    let relative = ensure_safe_relative_path(&path)?;
+    let root = project_root(state)?;
+    let resolved = if path == "." || path.is_empty() {
+        root.clone()
+    } else {
+        root.join(relative)
+    };
+    let parent = resolved.parent().ok_or("Path has no parent directory")?;
+    let canonical_parent = canonical_existing(parent)?;
+    if canonical_parent.starts_with(&root) {
+        Ok(resolved)
+    } else {
+        Err("Target path is outside the selected project root.".into())
+    }
+}
+
+fn shell_command() -> CommandBuilder {
+    #[cfg(windows)]
+    {
+        CommandBuilder::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()))
+    }
+    #[cfg(not(windows))]
+    {
+        CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()))
+    }
 }
 
 #[tauri::command]
-fn start_lsp(app: AppHandle, server_path: String) -> Result<(), String> {
+fn start_lsp(
+    app: AppHandle,
+    state: tauri::State<LspState>,
+    server_path: String,
+) -> Result<(), String> {
+    stop_lsp(state.clone())?;
+
     let mut child = std::process::Command::new(server_path)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
 
-    let stdin = child.stdin.take().ok_or("Failed to open stdin")?;
-    let stdout = child.stdout.take().ok_or("Failed to open stdout")?;
-    
+    let stdin = child.stdin.take().ok_or("Failed to open LSP stdin")?;
+    let stdout = child.stdout.take().ok_or("Failed to open LSP stdout")?;
+    let stderr = child.stderr.take().ok_or("Failed to open LSP stderr")?;
+
     let app_handle = app.clone();
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = String::new();
-            let mut content_length = 0;
-            
-            // Read headers
+            let mut content_length = 0usize;
+
             loop {
                 line.clear();
                 match reader.read_line(&mut line) {
-                    Ok(0) => return, // EOF
+                    Ok(0) => return,
                     Ok(_) => {
-                        if line == "\r\n" || line == "\n" { break; }
-                        if line.to_lowercase().starts_with("content-length:") {
+                        if line == "\r\n" || line == "\n" {
+                            break;
+                        }
+                        if line.to_ascii_lowercase().starts_with("content-length:") {
                             if let Some(len_part) = line.split(':').nth(1) {
                                 content_length = len_part.trim().parse().unwrap_or(0);
                             }
                         }
                     }
-                    Err(_) => return,
+                    Err(err) => {
+                        let _ = app_handle.emit("lsp-error", err.to_string());
+                        return;
+                    }
                 }
             }
-            
+
             if content_length > 0 {
                 let mut body = vec![0u8; content_length];
-                if reader.read_exact(&mut body).is_ok() {
-                    let message = String::from_utf8_lossy(&body).to_string();
-                    let _ = app_handle.emit("lsp-message", message);
+                match reader.read_exact(&mut body) {
+                    Ok(_) => {
+                        let message = String::from_utf8_lossy(&body).to_string();
+                        let _ = app_handle.emit("lsp-message", message);
+                    }
+                    Err(err) => {
+                        let _ = app_handle.emit("lsp-error", err.to_string());
+                        return;
+                    }
                 }
             }
         }
     });
 
-    app.manage(LspState {
-        child: Arc::new(Mutex::new(child)),
-        stdin: Arc::new(Mutex::new(stdin)),
-        next_id: AtomicU32::new(1),
+    let err_handle = app.clone();
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = err_handle.emit("lsp-stderr", line);
+        }
     });
 
+    *state.stdin.lock().map_err(|e| e.to_string())? = Some(stdin);
+    *state.child.lock().map_err(|e| e.to_string())? = Some(child);
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_lsp(state: tauri::State<LspState>) -> Result<(), String> {
+    *state.stdin.lock().map_err(|e| e.to_string())? = None;
+    if let Some(mut child) = state.child.lock().map_err(|e| e.to_string())?.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     Ok(())
 }
 
@@ -86,73 +212,99 @@ fn get_next_lsp_id(state: tauri::State<LspState>) -> u32 {
 
 #[tauri::command]
 fn send_lsp_message(state: tauri::State<LspState>, message: String) -> Result<(), String> {
-    let mut stdin = state.stdin.lock().map_err(|e| e.to_string())?;
-    let content = format!("Content-Length: {}\r\n\r\n{}", message.len(), message);
-    stdin.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+    let mut stdin_guard = state.stdin.lock().map_err(|e| e.to_string())?;
+    let stdin = stdin_guard.as_mut().ok_or("LSP server is not running")?;
+    let content = format!(
+        "Content-Length: {}\r\n\r\n{}",
+        message.as_bytes().len(),
+        message
+    );
+    stdin
+        .write_all(content.as_bytes())
+        .map_err(|e| e.to_string())?;
     stdin.flush().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn start_terminal(app: AppHandle) -> Result<(), String> {
-    let pty_system = native_pty_system();
+fn start_terminal(app: AppHandle, state: tauri::State<TerminalState>) -> Result<(), String> {
+    stop_terminal(state.clone())?;
 
+    let pty_system = native_pty_system();
     let pty_pair = pty_system
-        .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
         .map_err(|e| e.to_string())?;
 
-    let cmd = CommandBuilder::new("/bin/bash");
-    let child = pty_pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-
-    let mut reader = pty_pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let child = pty_pair
+        .slave
+        .spawn_command(shell_command())
+        .map_err(|e| e.to_string())?;
+    let mut reader = pty_pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| e.to_string())?;
     let writer = pty_pair.master.take_writer().map_err(|e| e.to_string())?;
 
-    let writer = Arc::new(Mutex::new(writer));
-
-    // LESSON #4: Ownership. 
-    // 'app' is owned by this function. If we move it into the thread, we can't use it later.
-    // So we .clone() it. 'AppHandle' is cheap to clone (like a pointer).
     let app_handle = app.clone();
-    
     thread::spawn(move || {
-        let mut buffer = [0u8; 1024];
+        let mut buffer = [0u8; 4096];
         loop {
-            if let Ok(n) = reader.read(&mut buffer) {
-                if n > 0 {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
                     let output = String::from_utf8_lossy(&buffer[..n]).to_string();
-                    // Use the CLONED handle here.
-                    app_handle.emit("terminal-output", output).unwrap();
+                    if app_handle.emit("terminal-output", output).is_err() {
+                        break;
+                    }
                 }
-            } else {
-                break;
+                Err(_) => break,
             }
         }
     });
 
-    // Now we can still use the ORIGINAL 'app' handle here!
-    app.manage(TerminalState {
-        pty_pair: Arc::new(Mutex::new(pty_pair)),
-        writer,
-        child: Arc::new(Mutex::new(child)),
-    });
+    *state.writer.lock().map_err(|e| e.to_string())? = Some(writer);
+    *state.child.lock().map_err(|e| e.to_string())? = Some(child);
+    *state.pty_pair.lock().map_err(|e| e.to_string())? = Some(pty_pair);
+    Ok(())
+}
 
+#[tauri::command]
+fn stop_terminal(state: tauri::State<TerminalState>) -> Result<(), String> {
+    *state.writer.lock().map_err(|e| e.to_string())? = None;
+    *state.pty_pair.lock().map_err(|e| e.to_string())? = None;
+    if let Some(mut child) = state.child.lock().map_err(|e| e.to_string())?.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     Ok(())
 }
 
 #[tauri::command]
 fn resize_terminal(state: tauri::State<TerminalState>, rows: u16, cols: u16) -> Result<(), String> {
-    let pty_pair = state.pty_pair.lock().map_err(|e| e.to_string())?;
-    pty_pair.master.resize(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    }).map_err(|e| e.to_string())
+    let guard = state.pty_pair.lock().map_err(|e| e.to_string())?;
+    let pty_pair = guard.as_ref().ok_or("Terminal is not running")?;
+    pty_pair
+        .master
+        .resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn write_to_terminal(state: tauri::State<TerminalState>, data: String) -> Result<(), String> {
-    let mut writer = state.writer.lock().map_err(|e| e.to_string())?;
-    writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+    let mut guard = state.writer.lock().map_err(|e| e.to_string())?;
+    let writer = guard.as_mut().ok_or("Terminal is not running")?;
+    writer
+        .write_all(data.as_bytes())
+        .map_err(|e| e.to_string())?;
     writer.flush().map_err(|e| e.to_string())
 }
 
@@ -165,65 +317,69 @@ struct AppSettings {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
-    let path = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let path = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("settings.json");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let content = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+    let content = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn load_settings(app: AppHandle) -> Result<AppSettings, String> {
-    let path = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("settings.json");
+    let path = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("settings.json");
     if !path.exists() {
         return Ok(AppSettings {
-            theme: "darcula".to_string(),
+            theme: "darcula".into(),
             font_size: 13,
-            last_project: "".to_string(),
+            last_project: "".into(),
         });
     }
     let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
     serde_json::from_str(&content).map_err(|e| e.to_string())
 }
 
-fn resolve_path(state: &tauri::State<ProjectState>, path: String) -> Result<std::path::PathBuf, String> {
-    let p = std::path::Path::new(&path);
-    if p.is_absolute() {
-        Ok(p.to_path_buf())
-    } else {
-        let root = state.root.lock().map_err(|e| e.to_string())?;
-        let root_path = std::path::Path::new(&*root);
-        if path == "." || path.is_empty() {
-            Ok(root_path.to_path_buf())
-        } else {
-            Ok(root_path.join(p))
-        }
-    }
-}
-
 #[tauri::command]
 fn open_file(state: tauri::State<ProjectState>, path: String) -> Result<String, String> {
-    let resolved = resolve_path(&state, path)?;
-    fs::read_to_string(resolved).map_err(|err| err.to_string())
+    fs::read_to_string(resolve_path_for_read(&state, path)?).map_err(|err| err.to_string())
 }
 
 #[tauri::command]
-fn save_file(state: tauri::State<ProjectState>, path: String, content: String) -> Result<(), String> {
-    let resolved = resolve_path(&state, path)?;
-    fs::write(resolved, content).map_err(|err| err.to_string())
+fn save_file(
+    state: tauri::State<ProjectState>,
+    path: String,
+    content: String,
+) -> Result<(), String> {
+    fs::write(resolve_path_for_write(&state, path)?, content).map_err(|err| err.to_string())
 }
 
 #[tauri::command]
-fn rename_file(state: tauri::State<ProjectState>, old_path: String, new_path: String) -> Result<(), String> {
-    let old_resolved = resolve_path(&state, old_path)?;
-    let new_resolved = resolve_path(&state, new_path)?;
-    fs::rename(old_resolved, new_resolved).map_err(|e| e.to_string())
+fn rename_file(
+    state: tauri::State<ProjectState>,
+    old_path: String,
+    new_path: String,
+) -> Result<(), String> {
+    fs::rename(
+        resolve_path_for_read(&state, old_path)?,
+        resolve_path_for_write(&state, new_path)?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn delete_file(state: tauri::State<ProjectState>, path: String) -> Result<(), String> {
-    let resolved = resolve_path(&state, path)?;
+    if path == "." || path.is_empty() {
+        return Err("Refusing to delete the project root.".into());
+    }
+    let resolved = resolve_path_for_read(&state, path)?;
     let metadata = fs::metadata(&resolved).map_err(|e| e.to_string())?;
     if metadata.is_dir() {
         fs::remove_dir_all(resolved).map_err(|e| e.to_string())
@@ -234,33 +390,37 @@ fn delete_file(state: tauri::State<ProjectState>, path: String) -> Result<(), St
 
 #[tauri::command]
 fn create_file(state: tauri::State<ProjectState>, path: String) -> Result<(), String> {
-    let resolved = resolve_path(&state, path)?;
-    fs::File::create(resolved).map(|_| ()).map_err(|e| e.to_string())
+    fs::File::create(resolve_path_for_write(&state, path)?)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn create_dir(state: tauri::State<ProjectState>, path: String) -> Result<(), String> {
-    let resolved = resolve_path(&state, path)?;
+    let resolved = resolve_path_for_write(&state, path)?;
     fs::create_dir_all(resolved).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn set_project_root(state: tauri::State<ProjectState>, path: String) -> Result<(), String> {
-    let mut root = state.root.lock().map_err(|e| e.to_string())?;
-    *root = path;
+    let canonical = canonical_existing(Path::new(&path))?;
+    if !canonical.is_dir() {
+        return Err("Project root must be a directory.".into());
+    }
+    *state.root.lock().map_err(|e| e.to_string())? = canonical;
     Ok(())
 }
 
 #[tauri::command]
 async fn open_file_picker(app_handle: tauri::AppHandle) -> Result<String, String> {
-    let folder = app_handle.dialog()
+    match app_handle
+        .dialog()
         .file()
         .set_title("Select Project Root")
-        .blocking_pick_folder();
-    
-    match folder {
+        .blocking_pick_folder()
+    {
         Some(path) => Ok(path.to_string()),
-        None => Err("Cancelled".into())
+        None => Err("Cancelled".into()),
     }
 }
 
@@ -275,50 +435,53 @@ struct FileEntry {
 
 #[tauri::command]
 fn read_dir(state: tauri::State<ProjectState>, path: String) -> Result<Vec<FileEntry>, String> {
-    let resolved = resolve_path(&state, path)?;
-    read_dir_recursive(&resolved)
+    let root = project_root(&state)?;
+    let resolved = resolve_path_for_read(&state, path)?;
+    read_dir_recursive(&root, &resolved)
 }
 
-fn read_dir_recursive(path: &std::path::Path) -> Result<Vec<FileEntry>, String> {
+fn read_dir_recursive(root: &Path, path: &Path) -> Result<Vec<FileEntry>, String> {
     let mut entries = Vec::new();
-    if let Ok(read_dir) = fs::read_dir(path) {
-        for entry in read_dir {
-            if let Ok(entry) = entry {
-                let path_buf = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                
-                // Skip .git and node_modules for performance
-                if name == ".git" || name == "node_modules" || name == "target" {
-                    continue;
-                }
-
-                let is_dir = path_buf.is_dir();
-                let entry_type = if is_dir { "directory" } else { "file" }.to_string();
-                let children = if is_dir {
-                    Some(read_dir_recursive(&path_buf)?)
-                } else {
-                    None
-                };
-
-                entries.push(FileEntry {
-                    name,
-                    path: path_buf.to_string_lossy().to_string(),
-                    entry_type,
-                    children,
-                });
-            }
+    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path_buf = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".git" || name == "node_modules" || name == "target" || name == "dist" {
+            continue;
         }
+
+        let is_dir = path_buf.is_dir();
+        let entry_type = if is_dir { "directory" } else { "file" }.to_string();
+        let children = if is_dir {
+            Some(read_dir_recursive(root, &path_buf)?)
+        } else {
+            None
+        };
+        let rel_path = path_buf
+            .strip_prefix(root)
+            .unwrap_or(&path_buf)
+            .to_string_lossy()
+            .to_string();
+
+        entries.push(FileEntry {
+            name,
+            path: if rel_path.is_empty() {
+                ".".into()
+            } else {
+                rel_path
+            },
+            entry_type,
+            children,
+        });
     }
-    
+
     entries.sort_by(|a, b| {
         if a.entry_type != b.entry_type {
-            // Directories first
             a.entry_type.cmp(&b.entry_type)
         } else {
             a.name.to_lowercase().cmp(&b.name.to_lowercase())
         }
     });
-    
     Ok(entries)
 }
 
@@ -326,20 +489,18 @@ fn read_dir_recursive(path: &std::path::Path) -> Result<Vec<FileEntry>, String> 
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
-            // Default to the project root (one level up from src-tauri in dev)
-            let mut root = std::env::current_dir().map_err(|e| e.to_string())?;
-            if root.ends_with("src-tauri") {
-                root.pop();
-            }
+            let root = canonical_existing(&std::env::current_dir().map_err(|e| e.to_string())?)?;
             app.manage(ProjectState {
-                root: Mutex::new(root.to_string_lossy().to_string()),
+                root: Mutex::new(root),
             });
+            app.manage(TerminalState::new());
+            app.manage(LspState::new());
             Ok(())
         })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            open_file, 
+            open_file,
             save_file,
             rename_file,
             delete_file,
@@ -348,11 +509,13 @@ pub fn run() {
             set_project_root,
             read_dir,
             start_terminal,
+            stop_terminal,
             write_to_terminal,
             resize_terminal,
             save_settings,
             load_settings,
             start_lsp,
+            stop_lsp,
             send_lsp_message,
             get_next_lsp_id,
             open_file_picker
@@ -360,21 +523,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|app_handle, event| match event {
-        tauri::RunEvent::Exit => {
-            // Gracefully terminate LSP process
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
             if let Some(lsp_state) = app_handle.try_state::<LspState>() {
-                if let Ok(mut child) = lsp_state.child.lock() {
-                    let _ = child.kill();
-                }
+                let _ = stop_lsp(lsp_state);
             }
-            // Gracefully terminate Terminal process
             if let Some(term_state) = app_handle.try_state::<TerminalState>() {
-                if let Ok(mut child) = term_state.child.lock() {
-                    let _ = child.kill();
-                }
+                let _ = stop_terminal(term_state);
             }
         }
-        _ => {}
     });
 }
