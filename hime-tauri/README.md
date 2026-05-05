@@ -27,6 +27,7 @@ Hime Native is a Tauri 2 + React desktop IDE prototype.
 - Workspace/session persistence
 - Debugger/DAP scaffold
 - Toast notifications for common actions/errors
+- Vibe Inspector post-code review agent for AI-written code risk analysis
 
 ## Prerequisites
 
@@ -59,6 +60,22 @@ npm run build
 cd src-tauri && cargo check
 npm audit --audit-level=moderate
 ```
+
+## Run Vibe Inspector
+
+After AI-written code changes, run the Vibe Inspector agent to fetch current risk references and generate a project-specific review report:
+
+```bash
+npm run vibe-inspector
+```
+
+To run normal validation and Vibe Inspector together after AI-written code:
+
+```bash
+npm run post-ai-code
+```
+
+The report is written to `reports/vibe-inspector.md`. See `docs/VIBE_INSPECTOR.md` for the agent mission and review checklist.
 
 ## Notes
 

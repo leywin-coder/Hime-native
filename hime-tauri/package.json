@@ -10,7 +10,9 @@
     "tauri": "tauri",
     "lint": "eslint .",
     "test": "node --test \"src/**/*.test.js\"",
-    "check": "npm run lint && npm run test && npm run build"
+    "check": "npm run lint && npm run test && npm run build",
+    "vibe-inspector": "node scripts/vibe-inspector.mjs",
+    "post-ai-code": "npm run check && npm run vibe-inspector"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",

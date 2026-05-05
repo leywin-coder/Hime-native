@@ -23,5 +23,8 @@ dist-ssr
 *.sln
 *.sw?
 
+# Generated reports
+reports/
+
 # Local-only agent/tool experiments
 free-claude-code/
