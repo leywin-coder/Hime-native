@@ -43,7 +43,12 @@ const SettingsPanel = ({ isOpen, onClose, currentSettings, onSettingsChange }) =
     const defaultSettings = {
       theme: 'darcula',
       font_size: 13,
-      last_project: ''
+      last_project: '',
+      nim_base_url: 'https://integrate.api.nvidia.com/v1',
+      nim_model: 'meta/llama-3.1-70b-instruct',
+      nim_api_key: '',
+      nim_max_output_length: 512,
+      nim_temperature: 0.2,
     };
     setSettings(defaultSettings);
   };
@@ -125,6 +130,63 @@ const SettingsPanel = ({ isOpen, onClose, currentSettings, onSettingsChange }) =
             </div>
             <p className="settings-hint">
               Restart required for project root changes to take effect
+            </p>
+          </div>
+
+          {/* AI COPILOT SECTION */}
+          <div className="settings-section">
+            <h3>AI Copilot · NVIDIA NIM</h3>
+            <div className="settings-row vertical">
+              <label>NVIDIA API Key</label>
+              <input
+                type="password"
+                value={settings.nim_api_key || ''}
+                onChange={(e) => handleChange('nim_api_key', e.target.value)}
+                placeholder="nvapi-..."
+                autoComplete="off"
+              />
+            </div>
+            <div className="settings-row vertical">
+              <label>NIM Base URL</label>
+              <input
+                type="text"
+                value={settings.nim_base_url || 'https://integrate.api.nvidia.com/v1'}
+                onChange={(e) => handleChange('nim_base_url', e.target.value)}
+                placeholder="https://integrate.api.nvidia.com/v1"
+              />
+            </div>
+            <div className="settings-row vertical">
+              <label>Default Model</label>
+              <input
+                type="text"
+                value={settings.nim_model || 'meta/llama-3.1-70b-instruct'}
+                onChange={(e) => handleChange('nim_model', e.target.value)}
+                placeholder="meta/llama-3.1-70b-instruct"
+              />
+            </div>
+            <div className="settings-row">
+              <label>Max Output Length</label>
+              <input
+                type="number"
+                min="64"
+                max="4096"
+                value={settings.nim_max_output_length || 512}
+                onChange={(e) => handleChange('nim_max_output_length', Number(e.target.value))}
+              />
+            </div>
+            <div className="settings-row">
+              <label>Temperature</label>
+              <input
+                type="number"
+                min="0"
+                max="2"
+                step="0.1"
+                value={settings.nim_temperature ?? 0.2}
+                onChange={(e) => handleChange('nim_temperature', Number(e.target.value))}
+              />
+            </div>
+            <p className="settings-hint">
+              The key is saved in the app settings file and is only sent from the Tauri backend to NVIDIA NIM.
             </p>
           </div>
         </div>

@@ -102,7 +102,9 @@
 }
 
 .settings-row select,
-.settings-row input[type="text"] {
+.settings-row input[type="text"],
+.settings-row input[type="password"],
+.settings-row input[type="number"] {
   background: var(--window-bg);
   border: 1px solid var(--border-color);
   color: var(--text-color);
@@ -115,8 +117,20 @@
 }
 
 .settings-row select:focus,
-.settings-row input[type="text"]:focus {
+.settings-row input[type="text"]:focus,
+.settings-row input[type="password"]:focus,
+.settings-row input[type="number"]:focus {
   border-color: var(--accent-color);
+}
+
+.settings-row.vertical {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-row.vertical input {
+  width: auto;
 }
 
 .font-size-controls {

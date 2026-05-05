@@ -36,7 +36,12 @@ function App() {
   const [settings, setSettings] = useState({
     theme: 'darcula',
     font_size: 13,
-    last_project: ''
+    last_project: '',
+    nim_base_url: 'https://integrate.api.nvidia.com/v1',
+    nim_model: 'meta/llama-3.1-70b-instruct',
+    nim_api_key: '',
+    nim_max_output_length: 512,
+    nim_temperature: 0.2,
   });
   const [isDragOverEditor, setIsDragOverEditor] = useState(false);
   const [activePanel, setActivePanel] = useState('explorer');
@@ -102,6 +107,7 @@ function App() {
 
   const activePath = activeTabIndex >= 0 ? openFiles[activeTabIndex].path : null;
   const activeFile = activeTabIndex >= 0 ? openFiles[activeTabIndex] : null;
+  const activeFileContent = activePath ? modelsRef.current.get(activePath)?.getValue() || '' : '';
   const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
   const binaryExtensions = new Set(['exe', 'dll', 'so', 'dylib', 'zip', 'tar', 'gz', '7z', 'rar', 'pdf', 'woff', 'woff2', 'ttf', 'otf', 'mp3', 'mp4', 'mov']);
   const getExtension = (path = '') => path.split('.').pop()?.toLowerCase() || '';
@@ -1352,6 +1358,17 @@ function App() {
             onRunTask: runTask,
           }}
           debug={{ session: debugSession, events: debugEvents, onStartDebug: startDebug }}
+          ai={{
+            activePath,
+            activeFileContent,
+            settings: {
+              nim_model: settings.nim_model,
+              nim_temperature: settings.nim_temperature,
+              nim_max_output_length: settings.nim_max_output_length,
+            },
+            hasNimCredentials: Boolean(settings.nim_api_key?.trim()),
+            onOpenSettings: () => setIsSettingsOpen(true),
+          }}
         />
         
         {/* Sidebar Resizer */}

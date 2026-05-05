@@ -507,9 +507,59 @@ fn write_to_terminal(
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct AppSettings {
+    #[serde(default = "default_theme")]
     theme: String,
+    #[serde(default = "default_font_size")]
     font_size: u32,
+    #[serde(default)]
     last_project: String,
+    #[serde(default = "default_nim_base_url")]
+    nim_base_url: String,
+    #[serde(default = "default_nim_model")]
+    nim_model: String,
+    #[serde(default)]
+    nim_api_key: String,
+    #[serde(default = "default_nim_max_output_length")]
+    nim_max_output_length: u32,
+    #[serde(default = "default_nim_temperature")]
+    nim_temperature: f32,
+}
+
+fn default_theme() -> String {
+    "darcula".into()
+}
+
+fn default_font_size() -> u32 {
+    13
+}
+
+fn default_nim_base_url() -> String {
+    "https://integrate.api.nvidia.com/v1".into()
+}
+
+fn default_nim_model() -> String {
+    "meta/llama-3.1-70b-instruct".into()
+}
+
+fn default_nim_max_output_length() -> u32 {
+    512
+}
+
+fn default_nim_temperature() -> f32 {
+    0.2
+}
+
+fn default_app_settings() -> AppSettings {
+    AppSettings {
+        theme: default_theme(),
+        font_size: default_font_size(),
+        last_project: String::new(),
+        nim_base_url: default_nim_base_url(),
+        nim_model: default_nim_model(),
+        nim_api_key: String::new(),
+        nim_max_output_length: default_nim_max_output_length(),
+        nim_temperature: default_nim_temperature(),
+    }
 }
 
 #[tauri::command]
@@ -534,14 +584,122 @@ fn load_settings(app: AppHandle) -> Result<AppSettings, String> {
         .map_err(|e| e.to_string())?
         .join("settings.json");
     if !path.exists() {
-        return Ok(AppSettings {
-            theme: "darcula".into(),
-            font_size: 13,
-            last_project: "".into(),
-        });
+        return Ok(default_app_settings());
     }
     let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
     serde_json::from_str(&content).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Deserialize)]
+struct NimChatMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(serde::Deserialize)]
+struct NimChatRequest {
+    messages: Vec<NimChatMessage>,
+    model: Option<String>,
+    temperature: Option<f32>,
+    max_output_length: Option<u32>,
+}
+
+#[derive(serde::Serialize)]
+struct NimChatResponse {
+    content: String,
+}
+
+#[derive(serde::Deserialize)]
+struct NimModelsResponse {
+    data: Vec<NimModelInfo>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct NimModelInfo {
+    id: String,
+}
+
+fn normalize_nim_base_url(base_url: &str) -> String {
+    base_url.trim().trim_end_matches('/').to_string()
+}
+
+async fn load_nim_settings(app: &AppHandle) -> Result<AppSettings, String> {
+    load_settings(app.clone())
+}
+
+#[tauri::command]
+async fn nim_health_check(app: AppHandle) -> Result<Vec<NimModelInfo>, String> {
+    let settings = load_nim_settings(&app).await?;
+    if settings.nim_api_key.trim().is_empty() {
+        return Err("NVIDIA NIM API key is not configured. Open Settings > AI Copilot.".into());
+    }
+
+    let url = format!("{}/models", normalize_nim_base_url(&settings.nim_base_url));
+    let client = reqwest::Client::new();
+    let response = client
+        .get(url)
+        .bearer_auth(settings.nim_api_key.trim())
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !response.status().is_success() {
+        return Err(format!("NIM health check failed: {}", response.status()));
+    }
+
+    let models = response
+        .json::<NimModelsResponse>()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(models.data)
+}
+
+#[tauri::command]
+async fn nim_chat_completion(app: AppHandle, request: NimChatRequest) -> Result<NimChatResponse, String> {
+    let settings = load_nim_settings(&app).await?;
+    if settings.nim_api_key.trim().is_empty() {
+        return Err("NVIDIA NIM API key is not configured. Open Settings > AI Copilot.".into());
+    }
+
+    let url = format!(
+        "{}/chat/completions",
+        normalize_nim_base_url(&settings.nim_base_url)
+    );
+    let messages = request
+        .messages
+        .into_iter()
+        .map(|message| serde_json::json!({ "role": message.role, "content": message.content }))
+        .collect::<Vec<_>>();
+    let body = serde_json::json!({
+        "model": request.model.unwrap_or(settings.nim_model),
+        "messages": messages,
+        "temperature": request.temperature.unwrap_or(settings.nim_temperature),
+        "max_tokens": request.max_output_length.unwrap_or(settings.nim_max_output_length),
+        "stream": false,
+    });
+
+    let client = reqwest::Client::new();
+    let response = client
+        .post(url)
+        .bearer_auth(settings.nim_api_key.trim())
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    let value = response.json::<serde_json::Value>().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("NIM chat failed: {} {}", status, value));
+    }
+    let content = value
+        .get("choices")
+        .and_then(|choices| choices.get(0))
+        .and_then(|choice| choice.get("message"))
+        .and_then(|message| message.get("content"))
+        .and_then(|content| content.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(NimChatResponse { content })
 }
 
 #[tauri::command]
@@ -1336,6 +1494,8 @@ pub fn run() {
             resize_terminal,
             save_settings,
             load_settings,
+            nim_health_check,
+            nim_chat_completion,
             start_lsp,
             start_lsp_session,
             stop_lsp,
