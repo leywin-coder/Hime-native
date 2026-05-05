@@ -138,6 +138,15 @@ function App() {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\n/g, '<br />');
+  const getPreviewImageSrc = (path) => {
+    if (!path || !window.__TAURI_INTERNALS__) return '';
+    try {
+      return convertFileSrc(path);
+    } catch (error) {
+      console.debug('Image preview unavailable:', error);
+      return '';
+    }
+  };
 
   const notify = (title, message = '', type = 'info', action = null) => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -1581,7 +1590,7 @@ function App() {
         activeFile={activeFile}
         previewMode={previewMode}
         markdownHtml={renderMarkdown(modelsRef.current.get(activePath)?.getValue() || '')}
-        imageSrc={activePath ? convertFileSrc(activePath) : ''}
+        imageSrc={getPreviewImageSrc(activePath)}
         welcome={{
           projectRoot,
           recentProjects,
