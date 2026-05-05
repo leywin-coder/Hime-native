@@ -178,48 +178,57 @@ const TreeItem = ({ item, onFileClick, activePath, onDelete, onRename, onNewFile
   );
 };
 
-const CommandPalette = ({ isOpen, onClose, files, onSelect }) => {
+const CommandPalette = ({ isOpen, onClose, files, commands, onSelect, mode }) => {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef(null);
 
-  const filteredFiles = useMemo(() => {
-    if (!query) return files.slice(0, 15);
+  const filteredItems = useMemo(() => {
+    const commandItems = commands.map(command => ({ ...command, type: 'command' }));
+    const fileItems = files.map(file => ({ type: 'file', label: file.split('/').pop(), detail: file, path: file, icon: '📄' }));
+    const sourceItems = mode === 'commands' ? commandItems : [...commandItems, ...fileItems];
+    if (!query) return sourceItems.slice(0, 20);
     const lowQuery = query.toLowerCase();
-    return files
-      .filter(f => f.toLowerCase().includes(lowQuery))
+    return sourceItems
+      .filter(item => `${item.label} ${item.detail || ''}`.toLowerCase().includes(lowQuery))
       .sort((a, b) => {
-        // Boost matches that start with the query
-        const aName = a.split('/').pop().toLowerCase();
-        const bName = b.split('/').pop().toLowerCase();
+        const aName = a.label.toLowerCase();
+        const bName = b.label.toLowerCase();
         const aStarts = aName.startsWith(lowQuery);
         const bStarts = bName.startsWith(lowQuery);
         if (aStarts && !bStarts) return -1;
         if (!aStarts && bStarts) return 1;
-        return a.length - b.length;
+        if (a.type === 'command' && b.type !== 'command') return -1;
+        if (a.type !== 'command' && b.type === 'command') return 1;
+        return (a.detail || a.label).length - (b.detail || b.label).length;
       })
-      .slice(0, 15);
-  }, [files, query]);
+      .slice(0, 20);
+  }, [files, commands, mode, query]);
 
   useEffect(() => {
     if (isOpen) {
-      setQuery("");
+      setQuery(mode === 'commands' ? '' : '');
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 10);
     }
-  }, [isOpen]);
+  }, [isOpen, mode]);
+
+  const runSelected = (item) => {
+    if (!item) return;
+    if (item.type === 'command') item.action();
+    else onSelect(item.path);
+    onClose();
+  };
 
   const handleKeyDown = (e) => {
     if (e.key === "ArrowDown") {
-      setSelectedIndex(prev => (prev + 1) % Math.max(1, filteredFiles.length));
+      setSelectedIndex(prev => (prev + 1) % Math.max(1, filteredItems.length));
       e.preventDefault();
     } else if (e.key === "ArrowUp") {
-      setSelectedIndex(prev => (prev - 1 + filteredFiles.length) % Math.max(1, filteredFiles.length));
+      setSelectedIndex(prev => (prev - 1 + filteredItems.length) % Math.max(1, filteredItems.length));
       e.preventDefault();
     } else if (e.key === "Enter") {
-      if (filteredFiles[selectedIndex]) {
-        onSelect(filteredFiles[selectedIndex]);
-      }
+      runSelected(filteredItems[selectedIndex]);
     } else if (e.key === "Escape") {
       onClose();
     }
@@ -233,29 +242,29 @@ const CommandPalette = ({ isOpen, onClose, files, onSelect }) => {
         <input
           ref={inputRef}
           className="command-palette-input"
-          placeholder="Search files (Ctrl+P)"
+          placeholder={mode === 'commands' ? 'Run command (Ctrl+Shift+P)' : 'Search files and commands (Ctrl+P)'}
           value={query}
           onChange={e => { setQuery(e.target.value); setSelectedIndex(0); }}
           onKeyDown={handleKeyDown}
         />
         <div className="command-palette-list">
-          {filteredFiles.map((file, index) => (
+          {filteredItems.map((item, index) => (
             <div
-              key={file}
+              key={`${item.type}:${item.detail || item.label}`}
               className={`command-palette-item ${index === selectedIndex ? 'selected' : ''}`}
               onMouseEnter={() => setSelectedIndex(index)}
-              onClick={() => onSelect(file)}
+              onClick={() => runSelected(item)}
             >
-              <span style={{ fontSize: '14px' }}>📄</span>
+              <span style={{ fontSize: '14px' }}>{item.icon || (item.type === 'command' ? '⚡' : '📄')}</span>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span className="file-name">{file.split('/').pop()}</span>
-                <span className="file-path">{file}</span>
+                <span className="file-name">{item.label}</span>
+                <span className="file-path">{item.detail || (item.type === 'command' ? 'Command' : item.path)}</span>
               </div>
             </div>
           ))}
-          {filteredFiles.length === 0 && (
+          {filteredItems.length === 0 && (
             <div style={{ padding: '20px', textAlign: 'center', color: 'var(--disabled-text)', fontSize: '12px' }}>
-              No files matching "{query}"
+              No commands or files matching "{query}"
             </div>
           )}
         </div>
@@ -269,6 +278,7 @@ function App() {
   const [openFiles, setOpenFiles] = useState([]); // Array of { path, isDirty }
   const [activeTabIndex, setActiveTabIndex] = useState(-1);
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
+  const [paletteMode, setPaletteMode] = useState('mixed');
   const [sidebarWidth, setSidebarWidth] = useState(250);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [lastSidebarWidth, setLastSidebarWidth] = useState(250);
@@ -694,10 +704,18 @@ function App() {
 
   useEffect(() => {
     const handleGlobalKeyDown = (e) => {
-      // Search Palette (Ctrl+P)
-      if ((e.ctrlKey || e.metaKey) && e.key === 'p') {
+      // Command Palette (Ctrl+Shift+P)
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        setIsPaletteOpen(prev => !prev);
+        openPalette('commands');
+        return;
+      }
+
+      // Quick Open (Ctrl+P)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        openPalette('mixed');
+        return;
       }
       
       // Sidebar Toggle (Ctrl+B)
@@ -850,13 +868,23 @@ function App() {
       base: 'vs-dark',
       inherit: true,
       rules: [
+        { token: 'keyword', foreground: 'cc7832' },
+        { token: 'identifier', foreground: 'a9b7c6' },
+        { token: 'string', foreground: '6a8759' },
+        { token: 'number', foreground: '6897bb' },
+        { token: 'comment', foreground: '808080', fontStyle: 'italic' },
         { token: 'tag', foreground: '569cd6' },
         { token: 'tag.js', foreground: '569cd6' },
+        { token: 'tag.jsx', foreground: '569cd6' },
         { token: 'tag.ts', foreground: '569cd6' },
         { token: 'tag.tsx', foreground: '569cd6' },
-        { token: 'tag.jsx', foreground: '569cd6' },
+        { token: 'delimiter', foreground: 'a9b7c6' },
+        { token: 'delimiter.bracket', foreground: 'a9b7c6' },
+        { token: 'delimiter.parenthesis', foreground: 'a9b7c6' },
         { token: 'delimiter.html', foreground: '808080' },
         { token: 'attribute.name', foreground: '9cdcfe' },
+        { token: 'attribute.name.jsx', foreground: '9cdcfe' },
+        { token: 'attribute.name.tsx', foreground: '9cdcfe' },
         { token: 'attribute.value', foreground: 'ce9178' },
       ],
       colors: {
@@ -868,10 +896,16 @@ function App() {
       base: 'vs',
       inherit: true,
       rules: [
+        { token: 'keyword', foreground: '0000ff' },
+        { token: 'string', foreground: 'a31515' },
+        { token: 'comment', foreground: '008000', fontStyle: 'italic' },
         { token: 'tag', foreground: '0000ff' },
         { token: 'tag.js', foreground: '0000ff' },
         { token: 'tag.jsx', foreground: '0000ff' },
+        { token: 'tag.tsx', foreground: '0000ff' },
         { token: 'attribute.name', foreground: 'ff0000' },
+        { token: 'attribute.name.jsx', foreground: 'ff0000' },
+        { token: 'attribute.name.tsx', foreground: 'ff0000' },
       ],
       colors: {
         'editor.background': '#FFFFFF',
@@ -900,12 +934,12 @@ function App() {
       editor.updateOptions({ fontSize: settings.font_size });
     }
     
-    let monacoTheme = 'vs-dark';
+    let monacoTheme = 'hime-darcula';
     if (settings.theme === 'light') {
-      monacoTheme = 'vs-light';
+      monacoTheme = 'hime-light';
     } else if (settings.theme === 'system') {
       const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      monacoTheme = isDark ? 'vs-dark' : 'vs-light';
+      monacoTheme = isDark ? 'hime-darcula' : 'hime-light';
     }
     monaco.editor.setTheme(monacoTheme);
 
@@ -1041,6 +1075,11 @@ function App() {
     }
   };
 
+  const openPalette = (mode = 'mixed') => {
+    setPaletteMode(mode);
+    setIsPaletteOpen(true);
+  };
+
   const openExternalLink = (url) => {
     if (window.__TAURI_INTERNALS__) {
       invoke("plugin:opener|open", { path: url }).catch(console.error);
@@ -1123,7 +1162,7 @@ function App() {
     view: {
       label: 'View',
       items: [
-        { label: 'Command Palette...', shortcut: 'Ctrl+Shift+P', action: () => setIsPaletteOpen(true) },
+        { label: 'Command Palette...', shortcut: 'Ctrl+Shift+P', action: () => openPalette('commands') },
         { type: 'divider' },
         { label: 'Toggle Explorer', shortcut: 'Ctrl+B', action: () => setSidebarCollapsed(!sidebarCollapsed) },
         { label: 'Toggle Terminal', shortcut: 'Ctrl+`', action: () => setTerminalHeight(terminalHeight === 0 ? 200 : 0) },
@@ -1136,7 +1175,7 @@ function App() {
     go: {
       label: 'Go',
       items: [
-        { label: 'Go to File...', shortcut: 'Ctrl+P', action: () => setIsPaletteOpen(true) },
+        { label: 'Go to File...', shortcut: 'Ctrl+P', action: () => openPalette('mixed') },
         { label: 'Go to Line...', shortcut: 'Ctrl+G', action: () => editorRef.current?.trigger('actions', 'editor.action.gotoLine') },
         { type: 'divider' },
         { label: 'Next Problem', shortcut: 'F8', action: () => editorRef.current?.trigger('actions', 'editor.action.marker.next') },
@@ -1162,12 +1201,33 @@ function App() {
       items: [
         { label: 'Welcome', action: () => alert("Welcome to Hime Native IDE - The high performance code editor.") },
         { label: 'Documentation', action: () => openExternalLink("https://github.com/leywin/hime-native") },
-        { label: 'Show All Commands', action: () => setIsPaletteOpen(true) },
+        { label: 'Show All Commands', action: () => openPalette('commands') },
         { type: 'divider' },
         { label: 'About Hime Native', action: () => alert("Hime Native IDE v1.0.0\nBuilt with React, Tauri and Monaco.") },
       ]
     }
   };
+
+  const paletteCommands = [
+    { icon: '💾', label: 'File: Save', detail: 'Save active editor', action: handleSave },
+    { icon: '💾', label: 'File: Save All', detail: 'Save every dirty tab', action: handleSaveAll },
+    { icon: '📂', label: 'File: Open Folder', detail: 'Select project root', action: handleOpenFilePicker },
+    { icon: '📄', label: 'File: New File', detail: 'Create file in project root', action: () => handleNewFile('.') },
+    { icon: '📁', label: 'File: New Folder', detail: 'Create folder in project root', action: () => handleNewFolder('.') },
+    { icon: '🔍', label: 'Search: Project Search', detail: 'Open search panel', action: () => { setActivePanel('search'); setSidebarCollapsed(false); } },
+    { icon: '🌿', label: 'Git: Refresh Status', detail: 'Reload source control changes', action: () => { setActivePanel('source'); setSidebarCollapsed(false); refreshGitStatus(); } },
+    { icon: '🌿', label: 'Git: Show Diff', detail: 'Show full working tree diff', action: () => loadGitDiff(null) },
+    { icon: '⚠️', label: 'Problems: Show Problems', detail: 'Open diagnostics panel', action: () => { setActivePanel('problems'); setSidebarCollapsed(false); } },
+    { icon: '▶️', label: 'Tasks: Run Current Task', detail: taskCommand, action: () => runTask() },
+    { icon: '▶️', label: 'Tasks: npm run build', detail: 'Run frontend build', action: () => { setTaskCommand('npm run build'); runTask('npm run build'); } },
+    { icon: '▶️', label: 'Tasks: cargo check', detail: 'Run Rust check', action: () => { setTaskCommand('cd src-tauri && cargo check'); runTask('cd src-tauri && cargo check'); } },
+    { icon: '🖥️', label: 'Terminal: Clear', detail: 'Clear integrated terminal', action: () => writeToTerminal('clear\r') },
+    { icon: '🖥️', label: 'Terminal: Show', detail: 'Expand terminal panel', action: () => setTerminalHeight(200) },
+    { icon: '🎨', label: 'View: Toggle Sidebar', detail: 'Show or hide side bar', action: () => setSidebarCollapsed(!sidebarCollapsed) },
+    { icon: '⚙️', label: 'Preferences: Open Settings', detail: 'Open Hime settings', action: () => setIsSettingsOpen(true) },
+    { icon: '⌨️', label: 'Preferences: Keyboard Shortcuts', detail: 'Show keyboard shortcuts', action: () => setIsShortcutsOpen(true) },
+    { icon: '🔧', label: 'LSP: Restart Rust Analyzer', detail: 'Restart rust-analyzer', action: () => invoke('start_lsp', { serverPath: 'rust-analyzer' }).catch(console.error) },
+  ];
 
   const renderSidebarPanel = () => {
     if (activePanel === 'search') {
@@ -1260,6 +1320,8 @@ function App() {
         isOpen={isPaletteOpen} 
         onClose={() => setIsPaletteOpen(false)}
         files={flattenedFiles}
+        commands={paletteCommands}
+        mode={paletteMode}
         onSelect={handleFileClick}
       />
       
@@ -1320,7 +1382,7 @@ function App() {
         <div className={`tool-strip-icon ${activePanel === 'source' ? 'active' : ''}`} onClick={() => { setActivePanel('source'); setSidebarCollapsed(false); refreshGitStatus(); }} title="Source Control">🌿</div>
         <div className={`tool-strip-icon ${activePanel === 'problems' ? 'active' : ''}`} onClick={() => { setActivePanel('problems'); setSidebarCollapsed(false); }} title="Problems">⚠️</div>
         <div className={`tool-strip-icon ${activePanel === 'tasks' ? 'active' : ''}`} onClick={() => { setActivePanel('tasks'); setSidebarCollapsed(false); }} title="Tasks">▶️</div>
-        <div className="tool-strip-icon" onClick={() => setIsPaletteOpen(true)} title="Quick Open (Ctrl+P)">⌘</div>
+        <div className="tool-strip-icon" onClick={() => openPalette('mixed')} title="Quick Open (Ctrl+P)">⌘</div>
         <div className="tool-strip-icon" onClick={() => handleNewFile(".")} title="New File (Ctrl+N)">📄</div>
         <div className="tool-strip-icon" onClick={() => handleNewFolder(".")} title="New Folder">📁</div>
         
