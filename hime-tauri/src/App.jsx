@@ -7,6 +7,7 @@ import TerminalComponent from "./components/Terminal";
 import TreeItem from "./components/TreeItem";
 import CommandPalette from "./components/CommandPalette";
 import Toasts from "./components/Toasts";
+import ActivityBar from "./components/ActivityBar";
 import { getIconFromExtension, getLanguageFromExtension } from "./utils/language";
 import SettingsPanel from "./components/SettingsPanel";
 import KeyboardShortcutsPanel from "./components/KeyboardShortcutsPanel";
@@ -1268,31 +1269,14 @@ function App() {
         {activeMenu && <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1000 }} onClick={() => setActiveMenu(null)} />}
       </div>
 
-      {/* Tool Strip */}
-      <div className="tool-strip">
-        <div 
-          className={`tool-strip-icon ${activePanel === 'explorer' && !sidebarCollapsed ? 'active' : ''}`} 
-          title="Explorer / Project Files (Ctrl+B)"
-          onClick={() => toggleActivityPanel('explorer')}
-        >
-          📁
-        </div>
-        <div className={`tool-strip-icon ${activePanel === 'search' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('search')} title="Project Search">🔍</div>
-        <div className={`tool-strip-icon ${activePanel === 'source' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('source', refreshGitStatus)} title="Source Control">🌿</div>
-        <div className={`tool-strip-icon ${activePanel === 'problems' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('problems')} title="Problems">⚠️</div>
-        <div className={`tool-strip-icon ${activePanel === 'tasks' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('tasks')} title="Tasks">▶️</div>
-        <div className={`tool-strip-icon ${activePanel === 'debug' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('debug')} title="Debugger">🐞</div>
-        <div className="tool-strip-icon" onClick={() => openPalette('mixed')} title="Quick Open (Ctrl+P)">⌘</div>
-        
-        <div style={{ flex: 1 }}></div>
-        <div 
-          className={`tool-strip-icon ${isSettingsOpen ? 'active' : ''}`} 
-          onClick={() => setIsSettingsOpen(true)}
-          title="Settings (Ctrl+,)"
-        >
-          ⚙️
-        </div>
-      </div>
+      <ActivityBar
+        activePanel={activePanel}
+        sidebarCollapsed={sidebarCollapsed}
+        isSettingsOpen={isSettingsOpen}
+        onTogglePanel={(panel) => toggleActivityPanel(panel, panel === 'source' ? refreshGitStatus : undefined)}
+        onOpenPalette={openPalette}
+        onOpenSettings={() => setIsSettingsOpen(true)}
+      />
 
       {/* Sidebar */}
       <div 
