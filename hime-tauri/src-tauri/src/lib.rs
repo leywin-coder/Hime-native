@@ -1,4 +1,5 @@
 use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -10,17 +11,19 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 struct TerminalState {
-    pty_pair: Arc<Mutex<Option<PtyPair>>>,
-    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
-    child: Arc<Mutex<Option<Box<dyn portable_pty::Child + Send>>>>,
+    sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
+}
+
+struct TerminalSession {
+    pty_pair: PtyPair,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn portable_pty::Child + Send>,
 }
 
 impl TerminalState {
     fn new() -> Self {
         Self {
-            pty_pair: Arc::new(Mutex::new(None)),
-            writer: Arc::new(Mutex::new(None)),
-            child: Arc::new(Mutex::new(None)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -236,8 +239,10 @@ fn start_terminal(
     app: AppHandle,
     state: tauri::State<TerminalState>,
     project: tauri::State<ProjectState>,
+    terminal_id: Option<String>,
 ) -> Result<(), String> {
-    stop_terminal(state.clone())?;
+    let terminal_id = terminal_id.unwrap_or_else(|| "default".to_string());
+    stop_terminal(state.clone(), Some(terminal_id.clone()))?;
     let root = project_root(&project)?;
 
     let pty_system = native_pty_system();
@@ -261,6 +266,7 @@ fn start_terminal(
     let writer = pty_pair.master.take_writer().map_err(|e| e.to_string())?;
 
     let app_handle = app.clone();
+    let emit_id = terminal_id.clone();
     thread::spawn(move || {
         let mut buffer = [0u8; 4096];
         loop {
@@ -268,7 +274,14 @@ fn start_terminal(
                 Ok(0) => break,
                 Ok(n) => {
                     let output = String::from_utf8_lossy(&buffer[..n]).to_string();
-                    if app_handle.emit("terminal-output", output).is_err() {
+                    let _ = app_handle.emit("terminal-output", output.clone());
+                    if app_handle
+                        .emit(
+                            "terminal-output-v2",
+                            serde_json::json!({ "terminal_id": emit_id, "data": output }),
+                        )
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -277,28 +290,47 @@ fn start_terminal(
         }
     });
 
-    *state.writer.lock().map_err(|e| e.to_string())? = Some(writer);
-    *state.child.lock().map_err(|e| e.to_string())? = Some(child);
-    *state.pty_pair.lock().map_err(|e| e.to_string())? = Some(pty_pair);
+    state.sessions.lock().map_err(|e| e.to_string())?.insert(
+        terminal_id,
+        TerminalSession {
+            pty_pair,
+            writer,
+            child,
+        },
+    );
     Ok(())
 }
 
 #[tauri::command]
-fn stop_terminal(state: tauri::State<TerminalState>) -> Result<(), String> {
-    *state.writer.lock().map_err(|e| e.to_string())? = None;
-    *state.pty_pair.lock().map_err(|e| e.to_string())? = None;
-    if let Some(mut child) = state.child.lock().map_err(|e| e.to_string())?.take() {
-        let _ = child.kill();
-        let _ = child.wait();
+fn stop_terminal(
+    state: tauri::State<TerminalState>,
+    terminal_id: Option<String>,
+) -> Result<(), String> {
+    let id = terminal_id.unwrap_or_else(|| "default".to_string());
+    if let Some(mut session) = state
+        .sessions
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&id)
+    {
+        let _ = session.child.kill();
+        let _ = session.child.wait();
     }
     Ok(())
 }
 
 #[tauri::command]
-fn resize_terminal(state: tauri::State<TerminalState>, rows: u16, cols: u16) -> Result<(), String> {
-    let guard = state.pty_pair.lock().map_err(|e| e.to_string())?;
-    let pty_pair = guard.as_ref().ok_or("Terminal is not running")?;
-    pty_pair
+fn resize_terminal(
+    state: tauri::State<TerminalState>,
+    rows: u16,
+    cols: u16,
+    terminal_id: Option<String>,
+) -> Result<(), String> {
+    let id = terminal_id.unwrap_or_else(|| "default".to_string());
+    let guard = state.sessions.lock().map_err(|e| e.to_string())?;
+    let session = guard.get(&id).ok_or("Terminal is not running")?;
+    session
+        .pty_pair
         .master
         .resize(PtySize {
             rows,
@@ -310,13 +342,19 @@ fn resize_terminal(state: tauri::State<TerminalState>, rows: u16, cols: u16) -> 
 }
 
 #[tauri::command]
-fn write_to_terminal(state: tauri::State<TerminalState>, data: String) -> Result<(), String> {
-    let mut guard = state.writer.lock().map_err(|e| e.to_string())?;
-    let writer = guard.as_mut().ok_or("Terminal is not running")?;
-    writer
+fn write_to_terminal(
+    state: tauri::State<TerminalState>,
+    data: String,
+    terminal_id: Option<String>,
+) -> Result<(), String> {
+    let id = terminal_id.unwrap_or_else(|| "default".to_string());
+    let mut guard = state.sessions.lock().map_err(|e| e.to_string())?;
+    let session = guard.get_mut(&id).ok_or("Terminal is not running")?;
+    session
+        .writer
         .write_all(data.as_bytes())
         .map_err(|e| e.to_string())?;
-    writer.flush().map_err(|e| e.to_string())
+    session.writer.flush().map_err(|e| e.to_string())
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -449,6 +487,85 @@ fn read_dir(state: tauri::State<ProjectState>, path: String) -> Result<Vec<FileE
     let root = project_root(&state)?;
     let resolved = resolve_path_for_read(&state, path)?;
     read_dir_recursive(&root, &resolved)
+}
+
+#[tauri::command]
+fn read_dir_lazy(
+    state: tauri::State<ProjectState>,
+    path: String,
+) -> Result<Vec<FileEntry>, String> {
+    let root = project_root(&state)?;
+    let resolved = resolve_path_for_read(&state, path)?;
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&resolved).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path_buf = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if ignored_name(&name) {
+            continue;
+        }
+        let rel_path = path_buf
+            .strip_prefix(&root)
+            .unwrap_or(&path_buf)
+            .to_string_lossy()
+            .to_string();
+        entries.push(FileEntry {
+            name,
+            path: if rel_path.is_empty() {
+                ".".into()
+            } else {
+                rel_path
+            },
+            entry_type: if path_buf.is_dir() {
+                "directory"
+            } else {
+                "file"
+            }
+            .into(),
+            children: None,
+        });
+    }
+    entries.sort_by(|a, b| {
+        if a.entry_type != b.entry_type {
+            a.entry_type.cmp(&b.entry_type)
+        } else {
+            a.name.to_lowercase().cmp(&b.name.to_lowercase())
+        }
+    });
+    Ok(entries)
+}
+
+#[tauri::command]
+fn start_file_watcher(app: AppHandle, state: tauri::State<ProjectState>) -> Result<(), String> {
+    let root = project_root(&state)?;
+    thread::spawn(move || {
+        let mut last_signature = String::new();
+        loop {
+            let signature = fs::read_dir(&root)
+                .map(|rd| {
+                    rd.filter_map(Result::ok)
+                        .filter_map(|e| {
+                            let md = e.metadata().ok()?;
+                            let modified = md
+                                .modified()
+                                .ok()?
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .ok()?
+                                .as_secs();
+                            Some(format!("{}:{}", e.file_name().to_string_lossy(), modified))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .unwrap_or_default();
+            if !last_signature.is_empty() && signature != last_signature {
+                let _ = app.emit("workspace-changed", serde_json::json!({ "path": "." }));
+            }
+            last_signature = signature;
+            thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
+    Ok(())
 }
 
 fn read_dir_recursive(root: &Path, path: &Path) -> Result<Vec<FileEntry>, String> {
@@ -658,6 +775,137 @@ fn run_task(state: tauri::State<ProjectState>, command: String) -> Result<TaskOu
     })
 }
 
+#[tauri::command]
+fn detect_tasks(state: tauri::State<ProjectState>) -> Result<Vec<String>, String> {
+    let root = project_root(&state)?;
+    let mut tasks = Vec::new();
+    if root.join("package.json").exists() {
+        tasks.extend(
+            [
+                "npm install",
+                "npm run dev",
+                "npm run build",
+                "npm run lint",
+                "npm test",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    }
+    if root.join("Cargo.toml").exists() || root.join("src-tauri/Cargo.toml").exists() {
+        tasks.extend(
+            [
+                "cargo check",
+                "cargo test",
+                "cargo run",
+                "cd src-tauri && cargo check",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    }
+    if root.join("Makefile").exists() {
+        tasks.push("make".into());
+    }
+    Ok(tasks)
+}
+
+#[tauri::command]
+fn run_task_stream(
+    app: AppHandle,
+    state: tauri::State<ProjectState>,
+    command: String,
+) -> Result<String, String> {
+    let root = project_root(&state)?;
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let emit_id = task_id.clone();
+    thread::spawn(move || {
+        let spawn_result = if cfg!(windows) {
+            Command::new("cmd")
+                .args(["/C", &command])
+                .current_dir(root)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        } else {
+            Command::new("sh")
+                .args(["-lc", &command])
+                .current_dir(root)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        };
+        let Ok(mut child) = spawn_result else {
+            let _ = app.emit("task-output", serde_json::json!({ "task_id": emit_id, "stream": "stderr", "data": "failed to spawn task" }));
+            return;
+        };
+        if let Some(stdout) = child.stdout.take() {
+            let out_app = app.clone();
+            let out_id = emit_id.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let _ = out_app.emit("task-output", serde_json::json!({ "task_id": out_id, "stream": "stdout", "data": format!("{}\n", line) }));
+                }
+            });
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let err_app = app.clone();
+            let err_id = emit_id.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let _ = err_app.emit("task-output", serde_json::json!({ "task_id": err_id, "stream": "stderr", "data": format!("{}\n", line) }));
+                }
+            });
+        }
+        let code = child.wait().ok().and_then(|s| s.code());
+        let _ = app.emit(
+            "task-finished",
+            serde_json::json!({ "task_id": emit_id, "code": code }),
+        );
+    });
+    Ok(task_id)
+}
+
+#[tauri::command]
+fn start_debug_session(
+    app: AppHandle,
+    state: tauri::State<ProjectState>,
+    adapter: String,
+) -> Result<String, String> {
+    let root = project_root(&state)?;
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let _ = app.emit(
+        "debug-event",
+        serde_json::json!({
+            "session_id": session_id,
+            "event": "initialized",
+            "adapter": adapter,
+            "cwd": root.to_string_lossy()
+        }),
+    );
+    Ok(session_id)
+}
+
+#[tauri::command]
+fn send_debug_request(
+    app: AppHandle,
+    session_id: String,
+    command: String,
+    arguments: serde_json::Value,
+) -> Result<(), String> {
+    let _ = app.emit(
+        "debug-event",
+        serde_json::json!({
+            "session_id": session_id,
+            "event": "response",
+            "command": command,
+            "arguments": arguments,
+            "success": true
+        }),
+    );
+    Ok(())
+}
+
 fn session_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -708,10 +956,16 @@ pub fn run() {
             set_project_root,
             current_project_root,
             read_dir,
+            read_dir_lazy,
+            start_file_watcher,
             search_project,
             git_status,
             git_diff,
             run_task,
+            run_task_stream,
+            detect_tasks,
+            start_debug_session,
+            send_debug_request,
             load_workspace_session,
             save_workspace_session,
             start_terminal,
@@ -735,7 +989,14 @@ pub fn run() {
                 let _ = stop_lsp(lsp_state);
             }
             if let Some(term_state) = app_handle.try_state::<TerminalState>() {
-                let _ = stop_terminal(term_state);
+                let ids = term_state
+                    .sessions
+                    .lock()
+                    .map(|sessions| sessions.keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                for id in ids {
+                    let _ = stop_terminal(term_state.clone(), Some(id));
+                }
             }
         }
     });

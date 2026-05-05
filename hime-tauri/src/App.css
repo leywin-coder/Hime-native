@@ -404,6 +404,28 @@ body {
   position: relative;
 }
 
+.terminal-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+  background: var(--header-bg);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.terminal-tabs button {
+  background: var(--tab-inactive);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.terminal-tabs button.active {
+  background: var(--selection-bg);
+  color: white;
+}
+
 .status-bar {
   grid-row: 4 / 5;
   grid-column: 1 / 4;

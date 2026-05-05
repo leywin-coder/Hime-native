@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import Editor from "@monaco-editor/react";
+import Editor, { DiffEditor } from "@monaco-editor/react";
 import "./App.css";
 import TerminalComponent from "./components/Terminal";
 import SettingsPanel from "./components/SettingsPanel";
@@ -84,13 +84,14 @@ const getLanguageFromExtension = (path) => {
   }
 };
 
-const TreeItem = ({ item, onFileClick, activePath, onDelete, onRename, onNewFile, onNewFolder }) => {
+const TreeItem = ({ item, onFileClick, activePath, onDelete, onRename, onNewFile, onNewFolder, onLoadChildren }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const isDirectory = item.type === "directory";
 
   const handleClick = () => {
     if (isDirectory) {
+      if (!isOpen && !item.children && onLoadChildren) onLoadChildren(item.path);
       setIsOpen(!isOpen);
     } else {
       onFileClick(item.path);
@@ -170,6 +171,7 @@ const TreeItem = ({ item, onFileClick, activePath, onDelete, onRename, onNewFile
               onRename={onRename}
               onNewFile={onNewFile}
               onNewFolder={onNewFolder}
+              onLoadChildren={onLoadChildren}
             />
           ))}
         </div>
@@ -307,6 +309,15 @@ function App() {
   const [taskCommand, setTaskCommand] = useState('npm run build');
   const [taskOutput, setTaskOutput] = useState(null);
   const [isTaskRunning, setIsTaskRunning] = useState(false);
+  const [detectedTasks, setDetectedTasks] = useState([]);
+  const [formatOnSave, setFormatOnSave] = useState(true);
+  const [showGitDiffEditor, setShowGitDiffEditor] = useState(false);
+  const [gitOriginal, setGitOriginal] = useState('');
+  const [gitModified, setGitModified] = useState('');
+  const [terminals, setTerminals] = useState([{ id: 'default', title: 'Terminal 1' }]);
+  const [activeTerminalId, setActiveTerminalId] = useState('default');
+  const [debugSession, setDebugSession] = useState(null);
+  const [debugEvents, setDebugEvents] = useState([]);
 
   const effectiveSidebarWidth = sidebarCollapsed ? 0 : sidebarWidth;
   const effectiveTerminalHeight = terminalCollapsed ? 0 : terminalHeight;
@@ -360,7 +371,11 @@ function App() {
   const loadGitDiff = async (path = null) => {
     if (!window.__TAURI_INTERNALS__) return;
     try {
-      setGitDiffText(await invoke('git_diff', { path }));
+      const diff = await invoke('git_diff', { path });
+      setGitDiffText(diff);
+      setGitOriginal('');
+      setGitModified(diff);
+      setShowGitDiffEditor(true);
       setActivePanel('source');
     } catch (error) {
       console.error('Failed to load git diff:', error);
@@ -379,13 +394,12 @@ function App() {
   const runTask = async (command = taskCommand) => {
     if (!window.__TAURI_INTERNALS__ || !command.trim()) return;
     setIsTaskRunning(true);
-    setTaskOutput(null);
+    setTaskOutput({ code: null, stdout: '', stderr: `Running: ${command}\n` });
     setActivePanel('tasks');
     try {
-      setTaskOutput(await invoke('run_task', { command }));
+      await invoke('run_task_stream', { command });
     } catch (error) {
       setTaskOutput({ code: -1, stdout: '', stderr: String(error) });
-    } finally {
       setIsTaskRunning(false);
     }
   };
@@ -393,7 +407,7 @@ function App() {
   const fetchTree = async () => {
     try {
       if (window.__TAURI_INTERNALS__) {
-        const tree = await invoke("read_dir", { path: "." });
+        const tree = await invoke("read_dir_lazy", { path: "." });
         setFileTree(tree);
       } else {
         setFileTree([
@@ -405,6 +419,22 @@ function App() {
       }
     } catch (error) {
       console.error("Failed to fetch tree:", error);
+    }
+  };
+
+  const replaceTreeChildren = (items, path, children) => items.map(item => {
+    if (item.path === path) return { ...item, children };
+    if (item.children) return { ...item, children: replaceTreeChildren(item.children, path, children) };
+    return item;
+  });
+
+  const loadTreeChildren = async (path) => {
+    if (!window.__TAURI_INTERNALS__) return;
+    try {
+      const children = await invoke('read_dir_lazy', { path });
+      setFileTree(prev => replaceTreeChildren(prev, path, children));
+    } catch (error) {
+      console.error('Failed to load folder:', error);
     }
   };
 
@@ -467,6 +497,8 @@ function App() {
         if (window.__TAURI_INTERNALS__) {
           invoke('current_project_root').then(setProjectRoot).catch(console.error);
           refreshGitStatus();
+          invoke('detect_tasks').then(setDetectedTasks).catch(console.error);
+          invoke('start_file_watcher').catch(console.error);
           const loadedSettings = await invoke("load_settings");
           if (loadedSettings) {
             handleSettingsChange(loadedSettings);
@@ -485,6 +517,10 @@ function App() {
     loadAppSettings();
 
     let unlisten;
+    let unlistenWatch;
+    let unlistenTask;
+    let unlistenTaskFinished;
+    let unlistenDebug;
     if (window.__TAURI_INTERNALS__) {
       invoke("start_lsp", { serverPath: languageServers.rust.command }).catch(console.error);
       listen("lsp-message", (event) => {
@@ -530,8 +566,23 @@ function App() {
           }
         }
       }).then(u => unlisten = u);
+      listen('workspace-changed', () => fetchTree()).then(u => unlistenWatch = u);
+      listen('task-output', (event) => {
+        setTaskOutput(prev => ({ ...(prev || { code: null, stdout: '', stderr: '' }), [event.payload.stream]: `${prev?.[event.payload.stream] || ''}${event.payload.data}` }));
+      }).then(u => unlistenTask = u);
+      listen('task-finished', (event) => {
+        setIsTaskRunning(false);
+        setTaskOutput(prev => ({ ...(prev || { stdout: '', stderr: '' }), code: event.payload.code }));
+      }).then(u => unlistenTaskFinished = u);
+      listen('debug-event', (event) => setDebugEvents(prev => [...prev, event.payload])).then(u => unlistenDebug = u);
     }
-    return () => unlisten && unlisten();
+    return () => {
+      unlisten && unlisten();
+      unlistenWatch && unlistenWatch();
+      unlistenTask && unlistenTask();
+      unlistenTaskFinished && unlistenTaskFinished();
+      unlistenDebug && unlistenDebug();
+    };
   }, []);
 
   useEffect(() => {
@@ -589,6 +640,7 @@ function App() {
       setOpenFiles(newFiles);
       setActiveTabIndex(newFiles.length - 1);
       editorRef.current.setModel(model);
+      setShowGitDiffEditor(false);
       setIsPaletteOpen(false);
 
       sendLspNotification("textDocument/didOpen", {
@@ -799,6 +851,10 @@ function App() {
     const model = editorRef.current?.getModel();
     if (!model) return;
 
+    if (formatOnSave) {
+      await editorRef.current?.getAction('editor.action.formatDocument')?.run().catch(() => {});
+    }
+
     const path = model.uri.fsPath;
     const content = model.getValue();
 
@@ -1000,6 +1056,47 @@ function App() {
           }
         }
       });
+      monaco.languages.registerHoverProvider(lang, {
+        provideHover: async (model, position) => {
+          const result = await sendLspRequest('textDocument/hover', {
+            textDocument: { uri: model.uri.toString() },
+            position: { line: position.lineNumber - 1, character: position.column - 1 }
+          }).catch(() => null);
+          const value = typeof result?.contents === 'string' ? result.contents : (result?.contents || []).map(c => c.value || c).join('\n');
+          return value ? { contents: [{ value }] } : null;
+        }
+      });
+      monaco.languages.registerDefinitionProvider(lang, {
+        provideDefinition: async (model, position) => {
+          const result = await sendLspRequest('textDocument/definition', {
+            textDocument: { uri: model.uri.toString() },
+            position: { line: position.lineNumber - 1, character: position.column - 1 }
+          }).catch(() => null);
+          const loc = Array.isArray(result) ? result[0] : result;
+          if (!loc?.uri || !loc.range) return null;
+          return { uri: monaco.Uri.parse(loc.uri), range: new monaco.Range(loc.range.start.line + 1, loc.range.start.character + 1, loc.range.end.line + 1, loc.range.end.character + 1) };
+        }
+      });
+      monaco.languages.registerRenameProvider(lang, {
+        provideRenameEdits: async (model, position, newName) => {
+          const edit = await sendLspRequest('textDocument/rename', {
+            textDocument: { uri: model.uri.toString() },
+            position: { line: position.lineNumber - 1, character: position.column - 1 },
+            newName
+          }).catch(() => null);
+          if (!edit?.changes) return { edits: [] };
+          return { edits: Object.entries(edit.changes).flatMap(([uri, edits]) => edits.map(e => ({ resource: monaco.Uri.parse(uri), edit: { range: new monaco.Range(e.range.start.line + 1, e.range.start.character + 1, e.range.end.line + 1, e.range.end.character + 1), text: e.newText } }))) };
+        }
+      });
+      monaco.languages.registerDocumentFormattingEditProvider(lang, {
+        provideDocumentFormattingEdits: async (model) => {
+          const edits = await sendLspRequest('textDocument/formatting', {
+            textDocument: { uri: model.uri.toString() },
+            options: { tabSize: 2, insertSpaces: true }
+          }).catch(() => []);
+          return (edits || []).map(e => ({ range: new monaco.Range(e.range.start.line + 1, e.range.start.character + 1, e.range.end.line + 1, e.range.end.character + 1), text: e.newText }));
+        }
+      });
       registeredLanguages.current.add(lang);
     });
 
@@ -1078,6 +1175,35 @@ function App() {
   const openPalette = (mode = 'mixed') => {
     setPaletteMode(mode);
     setIsPaletteOpen(true);
+  };
+
+  const openProblem = async (problem) => {
+    await handleFileClick(problem.path);
+    setTimeout(() => {
+      editorRef.current?.setPosition({ lineNumber: problem.line, column: problem.column });
+      editorRef.current?.revealLineInCenter(problem.line);
+      editorRef.current?.focus();
+    }, 50);
+  };
+
+  const addTerminal = () => {
+    const id = `terminal-${Date.now()}`;
+    setTerminals(prev => [...prev, { id, title: `Terminal ${prev.length + 1}` }]);
+    setActiveTerminalId(id);
+    setTerminalHeight(220);
+  };
+
+  const closeTerminal = (id) => {
+    if (terminals.length <= 1) return;
+    setTerminals(prev => prev.filter(t => t.id !== id));
+    if (activeTerminalId === id) setActiveTerminalId(terminals.find(t => t.id !== id)?.id || 'default');
+  };
+
+  const startDebug = async () => {
+    if (!window.__TAURI_INTERNALS__) return;
+    setActivePanel('debug');
+    const sessionId = await invoke('start_debug_session', { adapter: 'mock-dap' });
+    setDebugSession(sessionId);
   };
 
   const openExternalLink = (url) => {
@@ -1221,6 +1347,8 @@ function App() {
     { icon: '▶️', label: 'Tasks: Run Current Task', detail: taskCommand, action: () => runTask() },
     { icon: '▶️', label: 'Tasks: npm run build', detail: 'Run frontend build', action: () => { setTaskCommand('npm run build'); runTask('npm run build'); } },
     { icon: '▶️', label: 'Tasks: cargo check', detail: 'Run Rust check', action: () => { setTaskCommand('cd src-tauri && cargo check'); runTask('cd src-tauri && cargo check'); } },
+    { icon: '✨', label: `Editor: ${formatOnSave ? 'Disable' : 'Enable'} Format On Save`, detail: 'Toggle format before saving', action: () => setFormatOnSave(v => !v) },
+    { icon: '🐞', label: 'Debug: Start Session', detail: 'Start DAP scaffold session', action: startDebug },
     { icon: '🖥️', label: 'Terminal: Clear', detail: 'Clear integrated terminal', action: () => writeToTerminal('clear\r') },
     { icon: '🖥️', label: 'Terminal: Show', detail: 'Expand terminal panel', action: () => setTerminalHeight(200) },
     { icon: '🎨', label: 'View: Toggle Sidebar', detail: 'Show or hide side bar', action: () => setSidebarCollapsed(!sidebarCollapsed) },
@@ -1250,7 +1378,7 @@ function App() {
         <h3>PROBLEMS <span>{problems.length}</span></h3>
         <div className="panel-list">
           {problems.length === 0 && <div className="panel-empty">No diagnostics yet</div>}
-          {problems.map((problem, index) => <div key={`${problem.uri}:${index}`} className="panel-item" onClick={() => handleFileClick(problem.path)}>
+          {problems.map((problem, index) => <div key={`${problem.uri}:${index}`} className="panel-item" onClick={() => openProblem(problem)}>
             <strong>{problem.severity} · {problem.path}:{problem.line}</strong>
             <span>{problem.message}</span>
           </div>)}
@@ -1278,9 +1406,19 @@ function App() {
           <button onClick={() => runTask()} disabled={isTaskRunning}>{isTaskRunning ? 'Running...' : 'Run'}</button>
         </div>
         <div className="quick-tasks">
-          {['npm run build', 'npm run lint', 'cd src-tauri && cargo check', 'cargo test', 'npm test'].map(cmd => <button key={cmd} onClick={() => { setTaskCommand(cmd); runTask(cmd); }}>{cmd}</button>)}
+          {(detectedTasks.length ? detectedTasks : ['npm run build', 'npm run lint', 'cd src-tauri && cargo check', 'cargo test', 'npm test']).map(cmd => <button key={cmd} onClick={() => { setTaskCommand(cmd); runTask(cmd); }}>{cmd}</button>)}
         </div>
         {taskOutput && <pre className="task-output">Exit {taskOutput.code ?? 'unknown'}\n{taskOutput.stdout}{taskOutput.stderr}</pre>}
+      </div>;
+    }
+    if (activePanel === 'debug') {
+      return <div className="side-panel-content">
+        <h3>DEBUGGER / DAP</h3>
+        <button onClick={startDebug}>{debugSession ? 'Restart Debug Session' : 'Start Debug Session'}</button>
+        {debugSession && <button onClick={() => invoke('send_debug_request', { sessionId: debugSession, command: 'continue', arguments: {} }).catch(console.error)}>Continue</button>}
+        <div className="panel-list">
+          {debugEvents.map((event, index) => <pre key={index} className="task-output">{JSON.stringify(event, null, 2)}</pre>)}
+        </div>
       </div>;
     }
 
@@ -1294,7 +1432,7 @@ function App() {
         </div>
       </div>
       <div style={{ overflowY: 'auto', flex: 1 }}>
-        {fileTree.map((item) => <TreeItem key={item.path} item={item} onFileClick={handleFileClick} activePath={activePath} onDelete={handleDeleteItem} onRename={handleRenameItem} onNewFile={handleNewFile} onNewFolder={handleNewFolder} />)}
+        {fileTree.map((item) => <TreeItem key={item.path} item={item} onFileClick={handleFileClick} activePath={activePath} onDelete={handleDeleteItem} onRename={handleRenameItem} onNewFile={handleNewFile} onNewFolder={handleNewFolder} onLoadChildren={loadTreeChildren} />)}
       </div>
     </>;
   };
@@ -1382,6 +1520,7 @@ function App() {
         <div className={`tool-strip-icon ${activePanel === 'source' ? 'active' : ''}`} onClick={() => { setActivePanel('source'); setSidebarCollapsed(false); refreshGitStatus(); }} title="Source Control">🌿</div>
         <div className={`tool-strip-icon ${activePanel === 'problems' ? 'active' : ''}`} onClick={() => { setActivePanel('problems'); setSidebarCollapsed(false); }} title="Problems">⚠️</div>
         <div className={`tool-strip-icon ${activePanel === 'tasks' ? 'active' : ''}`} onClick={() => { setActivePanel('tasks'); setSidebarCollapsed(false); }} title="Tasks">▶️</div>
+        <div className={`tool-strip-icon ${activePanel === 'debug' ? 'active' : ''}`} onClick={() => { setActivePanel('debug'); setSidebarCollapsed(false); }} title="Debugger">🐞</div>
         <div className="tool-strip-icon" onClick={() => openPalette('mixed')} title="Quick Open (Ctrl+P)">⌘</div>
         <div className="tool-strip-icon" onClick={() => handleNewFile(".")} title="New File (Ctrl+N)">📄</div>
         <div className="tool-strip-icon" onClick={() => handleNewFolder(".")} title="New Folder">📁</div>
@@ -1476,9 +1615,16 @@ function App() {
           )}
         </div>
         <div style={{ flex: 1, minHeight: 0 }}>
-          <Editor
+          {showGitDiffEditor ? <DiffEditor
             height="100%"
-            theme="vs-dark"
+            theme="hime-darcula"
+            original={gitOriginal}
+            modified={gitModified || gitDiffText}
+            language="diff"
+            options={{ readOnly: true, automaticLayout: true }}
+          /> : <Editor
+            height="100%"
+            theme="hime-darcula"
             onMount={handleEditorDidMount}
             options={{
               minimap: { enabled: false },
@@ -1497,7 +1643,7 @@ function App() {
                 horizontalScrollbarSize: 10
               }
             }}
-          />
+          />}
         </div>
       </div>
 
@@ -1510,7 +1656,11 @@ function App() {
             document.body.style.cursor = 'row-resize';
           }}
         />
-        <TerminalComponent />
+        <div className="terminal-tabs">
+          {terminals.map(term => <button key={term.id} className={term.id === activeTerminalId ? 'active' : ''} onClick={() => setActiveTerminalId(term.id)}>{term.title}</button>)}
+          <button onClick={addTerminal}>+</button>
+        </div>
+        {terminals.map(term => <TerminalComponent key={term.id} terminalId={term.id} title={term.title} active={term.id === activeTerminalId} onClose={() => closeTerminal(term.id)} />)}
       </div>
 
       {/* Status Bar */}
