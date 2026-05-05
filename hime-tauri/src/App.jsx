@@ -287,6 +287,16 @@ function App() {
     last_project: ''
   });
   const [isDragOverEditor, setIsDragOverEditor] = useState(false);
+  const [activePanel, setActivePanel] = useState('explorer');
+  const [projectRoot, setProjectRoot] = useState('');
+  const [projectSearchQuery, setProjectSearchQuery] = useState('');
+  const [projectSearchResults, setProjectSearchResults] = useState([]);
+  const [problems, setProblems] = useState([]);
+  const [gitFiles, setGitFiles] = useState([]);
+  const [gitDiffText, setGitDiffText] = useState('');
+  const [taskCommand, setTaskCommand] = useState('npm run build');
+  const [taskOutput, setTaskOutput] = useState(null);
+  const [isTaskRunning, setIsTaskRunning] = useState(false);
 
   const effectiveSidebarWidth = sidebarCollapsed ? 0 : sidebarWidth;
   const effectiveTerminalHeight = terminalCollapsed ? 0 : terminalHeight;
@@ -311,10 +321,64 @@ function App() {
   const modelsRef = useRef(new Map());
   const pendingRequests = useRef(new Map());
   const requestIdCounter = useRef(1);
+  const activeLanguageServer = useRef(null);
   const isResizingSidebar = useRef(false);
   const isResizingTerminal = useRef(false);
 
   const activePath = activeTabIndex >= 0 ? openFiles[activeTabIndex].path : null;
+
+  const languageServers = {
+    rust: { command: 'rust-analyzer', extensions: ['rs'] },
+    typescript: { command: 'typescript-language-server', args: ['--stdio'], extensions: ['ts', 'tsx', 'js', 'jsx'] },
+    python: { command: 'pyright-langserver', args: ['--stdio'], extensions: ['py'] },
+  };
+
+  const getServerForPath = (path) => {
+    const ext = path.split('.').pop()?.toLowerCase();
+    return Object.entries(languageServers).find(([, cfg]) => cfg.extensions.includes(ext))?.[1] || languageServers.rust;
+  };
+
+  const refreshGitStatus = async () => {
+    if (!window.__TAURI_INTERNALS__) return;
+    try {
+      setGitFiles(await invoke('git_status'));
+    } catch (error) {
+      console.error('Failed to load git status:', error);
+    }
+  };
+
+  const loadGitDiff = async (path = null) => {
+    if (!window.__TAURI_INTERNALS__) return;
+    try {
+      setGitDiffText(await invoke('git_diff', { path }));
+      setActivePanel('source');
+    } catch (error) {
+      console.error('Failed to load git diff:', error);
+    }
+  };
+
+  const runProjectSearch = async () => {
+    if (!window.__TAURI_INTERNALS__ || projectSearchQuery.trim().length < 2) return;
+    try {
+      setProjectSearchResults(await invoke('search_project', { query: projectSearchQuery }));
+    } catch (error) {
+      console.error('Project search failed:', error);
+    }
+  };
+
+  const runTask = async (command = taskCommand) => {
+    if (!window.__TAURI_INTERNALS__ || !command.trim()) return;
+    setIsTaskRunning(true);
+    setTaskOutput(null);
+    setActivePanel('tasks');
+    try {
+      setTaskOutput(await invoke('run_task', { command }));
+    } catch (error) {
+      setTaskOutput({ code: -1, stdout: '', stderr: String(error) });
+    } finally {
+      setIsTaskRunning(false);
+    }
+  };
 
   const fetchTree = async () => {
     try {
@@ -384,16 +448,24 @@ function App() {
       monacoRef.current.editor.setTheme(monacoTheme);
     }  }, []);
 
-  useEffect(() => {
+ useEffect(() => {
     fetchTree();
     
     // Load settings on mount
     async function loadAppSettings() {
       try {
         if (window.__TAURI_INTERNALS__) {
+          invoke('current_project_root').then(setProjectRoot).catch(console.error);
+          refreshGitStatus();
           const loadedSettings = await invoke("load_settings");
           if (loadedSettings) {
             handleSettingsChange(loadedSettings);
+          }
+          const session = await invoke('load_workspace_session');
+          if (session?.open_files?.length) {
+            setTimeout(() => {
+              session.open_files.slice(0, 8).forEach(path => handleFileClick(path));
+            }, 500);
           }
         }
       } catch (error) {
@@ -404,7 +476,7 @@ function App() {
 
     let unlisten;
     if (window.__TAURI_INTERNALS__) {
-      invoke("start_lsp", { serverPath: "rust-analyzer" }).catch(console.error);
+      invoke("start_lsp", { serverPath: languageServers.rust.command }).catch(console.error);
       listen("lsp-message", (event) => {
         const msg = JSON.parse(event.payload);
 
@@ -423,6 +495,18 @@ function App() {
         if (msg.method === "textDocument/publishDiagnostics") {
           const { uri, diagnostics } = msg.params;
           const model = Array.from(modelsRef.current.values()).find(m => m.uri.toString() === uri);
+          const path = model?.uri?.fsPath || uri.replace('file://', '');
+          setProblems(prev => [
+            ...prev.filter(problem => problem.uri !== uri),
+            ...diagnostics.map(d => ({
+              uri,
+              path,
+              severity: d.severity === 1 ? 'Error' : 'Warning',
+              message: d.message,
+              line: d.range.start.line + 1,
+              column: d.range.start.character + 1,
+            }))
+          ]);
           if (model && monacoRef.current) {
             const markers = diagnostics.map(d => ({
               severity: d.severity === 1 ? 8 : 4,
@@ -439,6 +523,20 @@ function App() {
     }
     return () => unlisten && unlisten();
   }, []);
+
+  useEffect(() => {
+    if (!window.__TAURI_INTERNALS__) return;
+    const id = setTimeout(() => {
+      invoke('save_workspace_session', {
+        session: {
+          open_files: openFiles.map(f => f.path),
+          active_file: activePath,
+          recent_projects: projectRoot ? [projectRoot] : [],
+        }
+      }).catch(console.error);
+    }, 800);
+    return () => clearTimeout(id);
+  }, [openFiles, activePath, projectRoot]);
 
   const sendLspNotification = (method, params) => {
     if (window.__TAURI_INTERNALS__) {
@@ -460,6 +558,11 @@ function App() {
     try {
       let content;
       if (window.__TAURI_INTERNALS__) {
+        const server = getServerForPath(path);
+        if (server?.command && activeLanguageServer.current !== server.command) {
+          invoke("start_lsp", { serverPath: server.command }).catch(console.error);
+          activeLanguageServer.current = server.command;
+        }
         content = await invoke("open_file", { path });
       } else {
         content = `// Mock content for ${path}`;
@@ -1066,6 +1169,76 @@ function App() {
     }
   };
 
+  const renderSidebarPanel = () => {
+    if (activePanel === 'search') {
+      return <div className="side-panel-content">
+        <h3>SEARCH</h3>
+        <div className="panel-row">
+          <input value={projectSearchQuery} onChange={e => setProjectSearchQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') runProjectSearch(); }} placeholder="Search project..." />
+          <button onClick={runProjectSearch}>Go</button>
+        </div>
+        <div className="panel-list">
+          {projectSearchResults.map((match, index) => <div key={`${match.path}:${match.line}:${index}`} className="panel-item" onClick={() => handleFileClick(match.path)}>
+            <strong>{match.path}:{match.line}</strong>
+            <span>{match.preview}</span>
+          </div>)}
+        </div>
+      </div>;
+    }
+    if (activePanel === 'problems') {
+      return <div className="side-panel-content">
+        <h3>PROBLEMS <span>{problems.length}</span></h3>
+        <div className="panel-list">
+          {problems.length === 0 && <div className="panel-empty">No diagnostics yet</div>}
+          {problems.map((problem, index) => <div key={`${problem.uri}:${index}`} className="panel-item" onClick={() => handleFileClick(problem.path)}>
+            <strong>{problem.severity} · {problem.path}:{problem.line}</strong>
+            <span>{problem.message}</span>
+          </div>)}
+        </div>
+      </div>;
+    }
+    if (activePanel === 'source') {
+      return <div className="side-panel-content">
+        <h3>SOURCE CONTROL</h3>
+        <button onClick={refreshGitStatus}>Refresh</button>
+        <div className="panel-list">
+          {gitFiles.length === 0 && <div className="panel-empty">No changes or not a git repo</div>}
+          {gitFiles.map(file => <div key={file.path} className="panel-item" onClick={() => loadGitDiff(file.path)}>
+            <strong>{file.status || 'M'} · {file.path}</strong>
+          </div>)}
+        </div>
+        {gitDiffText && <pre className="diff-preview">{gitDiffText}</pre>}
+      </div>;
+    }
+    if (activePanel === 'tasks') {
+      return <div className="side-panel-content">
+        <h3>TASKS</h3>
+        <div className="panel-row">
+          <input value={taskCommand} onChange={e => setTaskCommand(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') runTask(); }} />
+          <button onClick={() => runTask()} disabled={isTaskRunning}>{isTaskRunning ? 'Running...' : 'Run'}</button>
+        </div>
+        <div className="quick-tasks">
+          {['npm run build', 'npm run lint', 'cd src-tauri && cargo check', 'cargo test', 'npm test'].map(cmd => <button key={cmd} onClick={() => { setTaskCommand(cmd); runTask(cmd); }}>{cmd}</button>)}
+        </div>
+        {taskOutput && <pre className="task-output">Exit {taskOutput.code ?? 'unknown'}\n{taskOutput.stdout}{taskOutput.stderr}</pre>}
+      </div>;
+    }
+
+    return <>
+      <div className="sidebar-header">
+        <span>PROJECT</span>
+        <small title={projectRoot}>{projectRoot.split('/').pop()}</small>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <span onClick={() => handleNewFile(".")} title="New File" style={{ cursor: 'pointer' }}>📄+</span>
+          <span onClick={() => handleNewFolder(".")} title="New Folder" style={{ cursor: 'pointer' }}>📁+</span>
+        </div>
+      </div>
+      <div style={{ overflowY: 'auto', flex: 1 }}>
+        {fileTree.map((item) => <TreeItem key={item.path} item={item} onFileClick={handleFileClick} activePath={activePath} onDelete={handleDeleteItem} onRename={handleRenameItem} onNewFile={handleNewFile} onNewFolder={handleNewFolder} />)}
+      </div>
+    </>;
+  };
+
   return (
     <div className="ide-container" style={{
       '--sidebar-width': `${effectiveSidebarWidth}px`,
@@ -1143,7 +1316,11 @@ function App() {
         >
           📁
         </div>
-        <div className="tool-strip-icon" onClick={() => setIsPaletteOpen(true)} title="Search Files (Ctrl+P)">🔍</div>
+        <div className={`tool-strip-icon ${activePanel === 'search' ? 'active' : ''}`} onClick={() => { setActivePanel('search'); setSidebarCollapsed(false); }} title="Project Search">🔍</div>
+        <div className={`tool-strip-icon ${activePanel === 'source' ? 'active' : ''}`} onClick={() => { setActivePanel('source'); setSidebarCollapsed(false); refreshGitStatus(); }} title="Source Control">🌿</div>
+        <div className={`tool-strip-icon ${activePanel === 'problems' ? 'active' : ''}`} onClick={() => { setActivePanel('problems'); setSidebarCollapsed(false); }} title="Problems">⚠️</div>
+        <div className={`tool-strip-icon ${activePanel === 'tasks' ? 'active' : ''}`} onClick={() => { setActivePanel('tasks'); setSidebarCollapsed(false); }} title="Tasks">▶️</div>
+        <div className="tool-strip-icon" onClick={() => setIsPaletteOpen(true)} title="Quick Open (Ctrl+P)">⌘</div>
         <div className="tool-strip-icon" onClick={() => handleNewFile(".")} title="New File (Ctrl+N)">📄</div>
         <div className="tool-strip-icon" onClick={() => handleNewFolder(".")} title="New Folder">📁</div>
         
@@ -1189,37 +1366,7 @@ function App() {
         className={`sidebar ${sidebarCollapsed ? 'collapsed' : 'resizable'}`}
         style={{ overflowY: sidebarCollapsed ? 'hidden' : 'auto' }}
       >
-        <div style={{
-          padding: '10px', 
-          fontSize: '11px', 
-          fontWeight: 'bold', 
-          borderBottom: '1px solid var(--border-color)', 
-          marginBottom: '5px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          color: 'var(--disabled-text)'
-        }}>
-          <span>PROJECT</span>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <span onClick={() => handleNewFile(".")} title="New File" style={{ cursor: 'pointer' }}>📄+</span>
-            <span onClick={() => handleNewFolder(".")} title="New Folder" style={{ cursor: 'pointer' }}>📁+</span>
-          </div>
-        </div>
-        <div style={{ overflowY: 'auto', flex: 1 }}>
-          {fileTree.map((item) => (
-            <TreeItem 
-              key={item.path} 
-              item={item} 
-              onFileClick={handleFileClick} 
-              activePath={activePath}
-              onDelete={handleDeleteItem}
-              onRename={handleRenameItem}
-              onNewFile={handleNewFile}
-              onNewFolder={handleNewFolder}
-            />
-          ))}
-        </div>
+        {renderSidebarPanel()}
         
         {/* Sidebar Resizer */}
         <div 

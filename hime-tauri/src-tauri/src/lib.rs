@@ -2,7 +2,7 @@ use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -109,14 +109,20 @@ fn resolve_path_for_write(
     }
 }
 
-fn shell_command() -> CommandBuilder {
+fn shell_command(cwd: &Path) -> CommandBuilder {
     #[cfg(windows)]
     {
-        CommandBuilder::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()))
+        let mut cmd =
+            CommandBuilder::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()));
+        cmd.cwd(cwd);
+        cmd
     }
     #[cfg(not(windows))]
     {
-        CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()))
+        let mut cmd =
+            CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string()));
+        cmd.cwd(cwd);
+        cmd
     }
 }
 
@@ -226,8 +232,13 @@ fn send_lsp_message(state: tauri::State<LspState>, message: String) -> Result<()
 }
 
 #[tauri::command]
-fn start_terminal(app: AppHandle, state: tauri::State<TerminalState>) -> Result<(), String> {
+fn start_terminal(
+    app: AppHandle,
+    state: tauri::State<TerminalState>,
+    project: tauri::State<ProjectState>,
+) -> Result<(), String> {
     stop_terminal(state.clone())?;
+    let root = project_root(&project)?;
 
     let pty_system = native_pty_system();
     let pty_pair = pty_system
@@ -241,7 +252,7 @@ fn start_terminal(app: AppHandle, state: tauri::State<TerminalState>) -> Result<
 
     let child = pty_pair
         .slave
-        .spawn_command(shell_command())
+        .spawn_command(shell_command(&root))
         .map_err(|e| e.to_string())?;
     let mut reader = pty_pair
         .master
@@ -485,6 +496,194 @@ fn read_dir_recursive(root: &Path, path: &Path) -> Result<Vec<FileEntry>, String
     Ok(entries)
 }
 
+#[derive(serde::Serialize)]
+struct SearchMatch {
+    path: String,
+    line: usize,
+    column: usize,
+    preview: String,
+}
+
+#[derive(serde::Serialize)]
+struct GitFileStatus {
+    path: String,
+    status: String,
+}
+
+#[derive(serde::Serialize)]
+struct TaskOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct WorkspaceSession {
+    open_files: Vec<String>,
+    active_file: Option<String>,
+    recent_projects: Vec<String>,
+}
+
+#[tauri::command]
+fn current_project_root(state: tauri::State<ProjectState>) -> Result<String, String> {
+    Ok(project_root(&state)?.to_string_lossy().to_string())
+}
+
+fn ignored_name(name: &str) -> bool {
+    matches!(name, ".git" | "node_modules" | "target" | "dist")
+}
+
+fn search_file(root: &Path, file: &Path, query: &str, matches: &mut Vec<SearchMatch>) {
+    if matches.len() >= 500 {
+        return;
+    }
+    let Ok(content) = fs::read_to_string(file) else {
+        return;
+    };
+    for (idx, line) in content.lines().enumerate() {
+        if let Some(col) = line.to_lowercase().find(&query.to_lowercase()) {
+            matches.push(SearchMatch {
+                path: file
+                    .strip_prefix(root)
+                    .unwrap_or(file)
+                    .to_string_lossy()
+                    .to_string(),
+                line: idx + 1,
+                column: col + 1,
+                preview: line.trim().chars().take(240).collect(),
+            });
+            if matches.len() >= 500 {
+                return;
+            }
+        }
+    }
+}
+
+fn search_dir(
+    root: &Path,
+    dir: &Path,
+    query: &str,
+    matches: &mut Vec<SearchMatch>,
+) -> Result<(), String> {
+    if matches.len() >= 500 {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if ignored_name(&name) {
+            continue;
+        }
+        if path.is_dir() {
+            search_dir(root, &path, query, matches)?;
+        } else if path.is_file() {
+            search_file(root, &path, query, matches);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn search_project(
+    state: tauri::State<ProjectState>,
+    query: String,
+) -> Result<Vec<SearchMatch>, String> {
+    if query.trim().len() < 2 {
+        return Ok(Vec::new());
+    }
+    let root = project_root(&state)?;
+    let mut matches = Vec::new();
+    search_dir(&root, &root, query.trim(), &mut matches)?;
+    Ok(matches)
+}
+
+#[tauri::command]
+fn git_status(state: tauri::State<ProjectState>) -> Result<Vec<GitFileStatus>, String> {
+    let root = project_root(&state)?;
+    let output = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Ok(Vec::new());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(stdout
+        .lines()
+        .filter_map(|line| {
+            if line.len() < 4 {
+                return None;
+            }
+            Some(GitFileStatus {
+                status: line[..2].trim().to_string(),
+                path: line[3..].to_string(),
+            })
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn git_diff(state: tauri::State<ProjectState>, path: Option<String>) -> Result<String, String> {
+    let root = project_root(&state)?;
+    let mut cmd = Command::new("git");
+    cmd.arg("diff").arg("--").current_dir(root);
+    if let Some(path) = path {
+        cmd.arg(path);
+    }
+    let output = cmd.output().map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+#[tauri::command]
+fn run_task(state: tauri::State<ProjectState>, command: String) -> Result<TaskOutput, String> {
+    let root = project_root(&state)?;
+    let output = if cfg!(windows) {
+        Command::new("cmd")
+            .args(["/C", &command])
+            .current_dir(root)
+            .output()
+    } else {
+        Command::new("sh")
+            .args(["-lc", &command])
+            .current_dir(root)
+            .output()
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(TaskOutput {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+    })
+}
+
+fn session_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("workspace-session.json"))
+}
+
+#[tauri::command]
+fn load_workspace_session(app: AppHandle) -> Result<WorkspaceSession, String> {
+    let path = session_path(&app)?;
+    if !path.exists() {
+        return Ok(WorkspaceSession::default());
+    }
+    serde_json::from_str(&fs::read_to_string(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_workspace_session(app: AppHandle, session: WorkspaceSession) -> Result<(), String> {
+    let path = session_path(&app)?;
+    fs::write(
+        path,
+        serde_json::to_string_pretty(&session).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -507,7 +706,14 @@ pub fn run() {
             create_file,
             create_dir,
             set_project_root,
+            current_project_root,
             read_dir,
+            search_project,
+            git_status,
+            git_diff,
+            run_task,
+            load_workspace_session,
+            save_workspace_session,
             start_terminal,
             stop_terminal,
             write_to_terminal,

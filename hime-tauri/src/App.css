@@ -226,6 +226,124 @@ body {
   overflow: hidden;
 }
 
+.sidebar-header {
+  padding: 10px;
+  font-size: 11px;
+  font-weight: bold;
+  border-bottom: 1px solid var(--border-color);
+  margin-bottom: 5px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  color: var(--disabled-text);
+}
+
+.sidebar-header small {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: normal;
+}
+
+.side-panel-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--text-color);
+}
+
+.side-panel-content h3 {
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--disabled-text);
+  letter-spacing: .04em;
+}
+
+.panel-row {
+  display: flex;
+  gap: 6px;
+}
+
+.panel-row input,
+.side-panel-content input {
+  min-width: 0;
+  flex: 1;
+  background: var(--editor-bg);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 6px;
+  font-size: 12px;
+}
+
+.side-panel-content button {
+  background: var(--sidebar-hover);
+  color: var(--text-color);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.panel-list {
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.panel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.panel-item:hover {
+  background: var(--sidebar-hover);
+}
+
+.panel-item strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.panel-item span,
+.panel-empty {
+  color: var(--disabled-text);
+  font-size: 11px;
+}
+
+.quick-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.diff-preview,
+.task-output {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  background: var(--editor-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--editor-fg);
+  font-size: 11px;
+  white-space: pre-wrap;
+}
+
 /* Resize Handles */
 .resizer-h {
   position: absolute;
