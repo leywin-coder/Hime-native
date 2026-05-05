@@ -1178,6 +1178,18 @@ function App() {
     setIsPaletteOpen(true);
   };
 
+  const toggleActivityPanel = (panel, beforeOpen) => {
+    if (activePanel === panel && !sidebarCollapsed) {
+      setLastSidebarWidth(sidebarWidth);
+      setSidebarCollapsed(true);
+      return;
+    }
+    beforeOpen?.();
+    setActivePanel(panel);
+    setSidebarWidth(lastSidebarWidth);
+    setSidebarCollapsed(false);
+  };
+
   const openProblem = async (problem) => {
     await handleFileClick(problem.path);
     setTimeout(() => {
@@ -1505,24 +1517,15 @@ function App() {
         <div 
           className={`tool-strip-icon ${activePanel === 'explorer' && !sidebarCollapsed ? 'active' : ''}`} 
           title="Explorer / Project Files (Ctrl+B)"
-          onClick={() => {
-            if (activePanel === 'explorer' && !sidebarCollapsed) {
-              setLastSidebarWidth(sidebarWidth);
-              setSidebarCollapsed(true);
-            } else {
-              setActivePanel('explorer');
-              setSidebarWidth(lastSidebarWidth);
-              setSidebarCollapsed(false);
-            }
-          }}
+          onClick={() => toggleActivityPanel('explorer')}
         >
           📁
         </div>
-        <div className={`tool-strip-icon ${activePanel === 'search' ? 'active' : ''}`} onClick={() => { setActivePanel('search'); setSidebarCollapsed(false); }} title="Project Search">🔍</div>
-        <div className={`tool-strip-icon ${activePanel === 'source' ? 'active' : ''}`} onClick={() => { setActivePanel('source'); setSidebarCollapsed(false); refreshGitStatus(); }} title="Source Control">🌿</div>
-        <div className={`tool-strip-icon ${activePanel === 'problems' ? 'active' : ''}`} onClick={() => { setActivePanel('problems'); setSidebarCollapsed(false); }} title="Problems">⚠️</div>
-        <div className={`tool-strip-icon ${activePanel === 'tasks' ? 'active' : ''}`} onClick={() => { setActivePanel('tasks'); setSidebarCollapsed(false); }} title="Tasks">▶️</div>
-        <div className={`tool-strip-icon ${activePanel === 'debug' ? 'active' : ''}`} onClick={() => { setActivePanel('debug'); setSidebarCollapsed(false); }} title="Debugger">🐞</div>
+        <div className={`tool-strip-icon ${activePanel === 'search' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('search')} title="Project Search">🔍</div>
+        <div className={`tool-strip-icon ${activePanel === 'source' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('source', refreshGitStatus)} title="Source Control">🌿</div>
+        <div className={`tool-strip-icon ${activePanel === 'problems' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('problems')} title="Problems">⚠️</div>
+        <div className={`tool-strip-icon ${activePanel === 'tasks' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('tasks')} title="Tasks">▶️</div>
+        <div className={`tool-strip-icon ${activePanel === 'debug' && !sidebarCollapsed ? 'active' : ''}`} onClick={() => toggleActivityPanel('debug')} title="Debugger">🐞</div>
         <div className="tool-strip-icon" onClick={() => openPalette('mixed')} title="Quick Open (Ctrl+P)">⌘</div>
         
         <div style={{ flex: 1 }}></div>
