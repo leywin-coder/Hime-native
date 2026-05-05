@@ -47,7 +47,7 @@ const SettingsPanel = ({ isOpen, onClose, currentSettings, onSettingsChange }) =
       nim_base_url: 'https://integrate.api.nvidia.com/v1',
       nim_model: 'meta/llama-3.1-70b-instruct',
       nim_api_key: '',
-      nim_inline_enabled: false,
+      nim_inline_enabled: true,
       nim_max_output_length: 512,
       nim_temperature: 0.2,
     };

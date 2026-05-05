@@ -40,7 +40,7 @@ function App() {
     nim_base_url: 'https://integrate.api.nvidia.com/v1',
     nim_model: 'meta/llama-3.1-70b-instruct',
     nim_api_key: '',
-    nim_inline_enabled: false,
+    nim_inline_enabled: true,
     nim_max_output_length: 512,
     nim_temperature: 0.2,
   });
@@ -103,6 +103,7 @@ function App() {
   const pendingRequests = useRef(new Map());
   const requestIdCounter = useRef(1);
   const activeLanguageServer = useRef(null);
+  const initializingLanguageServer = useRef(null);
   const isResizingSidebar = useRef(false);
   const isResizingTerminal = useRef(false);
   const openFilesRef = useRef(openFiles);
@@ -462,7 +463,6 @@ function App() {
     let unlistenTaskFinished;
     let unlistenDebug;
     if (window.__TAURI_INTERNALS__) {
-      invoke("start_lsp", { serverPath: languageServers.rust.command }).catch(console.error);
       listen("lsp-message", (event) => {
         const msg = JSON.parse(event.payload);
 
@@ -558,6 +558,43 @@ function App() {
     }
   };
 
+  const ensureLanguageServerForPath = async (path) => {
+    if (!window.__TAURI_INTERNALS__) return;
+    const server = getServerForPath(path);
+    if (!server?.command) return;
+    if (activeLanguageServer.current === server.command || initializingLanguageServer.current === server.command) return;
+
+    initializingLanguageServer.current = server.command;
+    setLspStatus(`Starting ${server.command}`);
+    try {
+      await invoke("start_lsp", { serverPath: server.command });
+      activeLanguageServer.current = server.command;
+      await sendLspRequest("initialize", {
+        processId: null,
+        rootUri: projectRoot ? `file://${projectRoot}` : null,
+        capabilities: {
+          textDocument: {
+            synchronization: { dynamicRegistration: false },
+            completion: { completionItem: { snippetSupport: true, documentationFormat: ['markdown', 'plaintext'] } },
+            hover: { contentFormat: ['markdown', 'plaintext'] },
+            definition: {},
+            rename: {},
+            formatting: {},
+          },
+          workspace: { workspaceFolders: true },
+        },
+      }).catch(error => console.debug('LSP initialize failed:', error));
+      sendLspNotification("initialized", {});
+      setLspStatus(server.command);
+    } catch (error) {
+      activeLanguageServer.current = null;
+      setLspStatus(`LSP failed: ${server.command}`);
+      console.error('Failed to start language server:', error);
+    } finally {
+      if (initializingLanguageServer.current === server.command) initializingLanguageServer.current = null;
+    }
+  };
+
   const handleFileClick = async (path) => {
     const existingIndex = openFiles.findIndex(f => f.path === path);
     if (existingIndex !== -1) {
@@ -593,13 +630,7 @@ function App() {
       }
       let content;
       if (window.__TAURI_INTERNALS__) {
-        const server = getServerForPath(path);
-        if (server?.command && activeLanguageServer.current !== server.command) {
-          setLspStatus(`Starting ${server.command}`);
-          invoke("start_lsp", { serverPath: server.command }).catch(console.error);
-          activeLanguageServer.current = server.command;
-          setLspStatus(server.command);
-        }
+        await ensureLanguageServerForPath(path);
         content = await invoke("open_file", { path });
       } else {
         content = `// Mock content for ${path}`;
