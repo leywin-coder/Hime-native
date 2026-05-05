@@ -1506,9 +1506,14 @@ function App() {
           className={`tool-strip-icon ${activePanel === 'explorer' && !sidebarCollapsed ? 'active' : ''}`} 
           title="Explorer / Project Files (Ctrl+B)"
           onClick={() => {
-            setActivePanel('explorer');
-            setSidebarWidth(lastSidebarWidth);
-            setSidebarCollapsed(false);
+            if (activePanel === 'explorer' && !sidebarCollapsed) {
+              setLastSidebarWidth(sidebarWidth);
+              setSidebarCollapsed(true);
+            } else {
+              setActivePanel('explorer');
+              setSidebarWidth(lastSidebarWidth);
+              setSidebarCollapsed(false);
+            }
           }}
         >
           📁
@@ -1519,35 +1524,6 @@ function App() {
         <div className={`tool-strip-icon ${activePanel === 'tasks' ? 'active' : ''}`} onClick={() => { setActivePanel('tasks'); setSidebarCollapsed(false); }} title="Tasks">▶️</div>
         <div className={`tool-strip-icon ${activePanel === 'debug' ? 'active' : ''}`} onClick={() => { setActivePanel('debug'); setSidebarCollapsed(false); }} title="Debugger">🐞</div>
         <div className="tool-strip-icon" onClick={() => openPalette('mixed')} title="Quick Open (Ctrl+P)">⌘</div>
-        <div className="tool-strip-icon" onClick={() => handleNewFile(".")} title="New File (Ctrl+N)">📄</div>
-        <div className="tool-strip-icon" onClick={() => handleNewFolder(".")} title="New Folder">📁</div>
-        
-        <div 
-          className={`tool-strip-icon ${findIsOpen ? 'active' : ''}`} 
-          onClick={() => {
-            if (editorRef.current) {
-              editorRef.current.focus();
-              editorRef.current.trigger('editor', 'actions.find');
-              setFindIsOpen(true);
-            }
-          }} 
-          title="Find (Ctrl+F)"
-        >
-          🔎
-        </div>
-        <div 
-          className={`tool-strip-icon ${replaceIsOpen ? 'active' : ''}`} 
-          onClick={() => {
-            if (editorRef.current) {
-              editorRef.current.focus();
-              editorRef.current.trigger('editor', 'editor.action.startFindReplaceAction');
-              setReplaceIsOpen(true);
-            }
-          }} 
-          title="Replace (Ctrl+H)"
-        >
-          ♻️
-        </div>
         
         <div style={{ flex: 1 }}></div>
         <div 
