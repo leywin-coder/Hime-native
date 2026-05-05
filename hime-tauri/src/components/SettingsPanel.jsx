@@ -47,6 +47,7 @@ const SettingsPanel = ({ isOpen, onClose, currentSettings, onSettingsChange }) =
       nim_base_url: 'https://integrate.api.nvidia.com/v1',
       nim_model: 'meta/llama-3.1-70b-instruct',
       nim_api_key: '',
+      nim_inline_enabled: false,
       nim_max_output_length: 512,
       nim_temperature: 0.2,
     };
@@ -162,6 +163,14 @@ const SettingsPanel = ({ isOpen, onClose, currentSettings, onSettingsChange }) =
                 value={settings.nim_model || 'meta/llama-3.1-70b-instruct'}
                 onChange={(e) => handleChange('nim_model', e.target.value)}
                 placeholder="meta/llama-3.1-70b-instruct"
+              />
+            </div>
+            <div className="settings-row">
+              <label>Inline Ghost Suggestions</label>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.nim_inline_enabled)}
+                onChange={(e) => handleChange('nim_inline_enabled', e.target.checked)}
               />
             </div>
             <div className="settings-row">

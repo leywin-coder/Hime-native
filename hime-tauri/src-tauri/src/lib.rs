@@ -523,6 +523,8 @@ struct AppSettings {
     nim_model: String,
     #[serde(default)]
     nim_api_key: String,
+    #[serde(default)]
+    nim_inline_enabled: bool,
     #[serde(default = "default_nim_max_output_length")]
     nim_max_output_length: u32,
     #[serde(default = "default_nim_temperature")]
@@ -561,6 +563,7 @@ fn default_app_settings() -> AppSettings {
         nim_base_url: default_nim_base_url(),
         nim_model: default_nim_model(),
         nim_api_key: String::new(),
+        nim_inline_enabled: false,
         nim_max_output_length: default_nim_max_output_length(),
         nim_temperature: default_nim_temperature(),
     }

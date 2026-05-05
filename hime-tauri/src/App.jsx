@@ -40,6 +40,7 @@ function App() {
     nim_base_url: 'https://integrate.api.nvidia.com/v1',
     nim_model: 'meta/llama-3.1-70b-instruct',
     nim_api_key: '',
+    nim_inline_enabled: false,
     nim_max_output_length: 512,
     nim_temperature: 0.2,
   });
@@ -104,8 +105,16 @@ function App() {
   const activeLanguageServer = useRef(null);
   const isResizingSidebar = useRef(false);
   const isResizingTerminal = useRef(false);
-  const copilotStateRef = useRef({ lastStartedAt: 0, sequence: 0, cacheKey: '', cacheValue: '' });
+  const settingsRef = useRef(settings);
+  const copilotStateRef = useRef({ lastStartedAt: 0, sequence: 0, cacheKey: '', cacheValue: '', disabledUntil: 0, failures: 0 });
   const copilotProviderDisposableRef = useRef(null);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+    editorRef.current?.updateOptions?.({
+      inlineSuggest: { enabled: Boolean(settings.nim_inline_enabled), mode: 'subword', showToolbar: 'onHover' },
+    });
+  }, [settings]);
 
   const activePath = activeTabIndex >= 0 ? openFiles[activeTabIndex].path : null;
   const activeFile = activeTabIndex >= 0 ? openFiles[activeTabIndex] : null;
@@ -135,6 +144,29 @@ function App() {
     .replace(/^```[\w-]*\s*/i, '')
     .replace(/```\s*$/i, '')
     .trim();
+
+  const withTimeout = (promise, ms, message = 'Request timed out') => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+
+  const sanitizeInlineCompletion = (value = '') => {
+    const cleaned = stripCodeFences(String(value))
+      .replace(/^\s*[/#* -]*(?:completion|insert|code)\s*:?\s*/i, '')
+      .replace(/\n{4,}/g, '\n\n')
+      .trimEnd();
+    if (!cleaned || cleaned.length > 1200 || /^(sure|here(?:'s| is)|i can)/i.test(cleaned)) return '';
+    return cleaned;
+  };
 
   const invokeNimChat = async (messages, overrides = {}) => {
     if (!window.__TAURI_INTERNALS__) {
@@ -942,7 +974,7 @@ function App() {
       editor.updateOptions({ fontSize: settings.font_size });
     }
     editor.updateOptions({
-      inlineSuggest: { enabled: true, mode: 'subword', showToolbar: 'onHover' },
+      inlineSuggest: { enabled: Boolean(settingsRef.current.nim_inline_enabled), mode: 'subword', showToolbar: 'onHover' },
       suggest: { preview: true },
     });
     
@@ -960,37 +992,54 @@ function App() {
     if (!copilotProviderDisposableRef.current) {
       copilotProviderDisposableRef.current = monaco.languages.registerInlineCompletionsProvider(languages, {
         provideInlineCompletions: async (model, position, context, token) => {
-          if (!window.__TAURI_INTERNALS__ || !model || model.isDisposed()) return { items: [] };
-          const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
-          if (!linePrefix.trim() || /\s$/.test(linePrefix)) return { items: [] };
-
-          const state = copilotStateRef.current;
-          const key = `${model.uri.toString()}:${model.getVersionId?.()}:${position.lineNumber}:${position.column}`;
-          if (state.cacheKey === key && state.cacheValue) {
-            return { items: [{ insertText: state.cacheValue, range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column) }] };
-          }
-
-          const now = Date.now();
-          const waitMs = Math.max(0, 750 - (now - state.lastStartedAt));
-          if (waitMs > 0) {
-            await new Promise(resolve => setTimeout(resolve, waitMs));
-            if (token.isCancellationRequested) return { items: [] };
-          }
-          state.lastStartedAt = Date.now();
-          const sequence = ++state.sequence;
-
+          const empty = { items: [] };
           try {
-            const content = stripCodeFences(await invokeNimChat(buildCopilotPrompt(model, position), { maxOutputLength: 96, temperature: 0.1 }));
-            if (token.isCancellationRequested || sequence !== copilotStateRef.current.sequence || !content) return { items: [] };
+            const currentSettings = settingsRef.current;
+            const state = copilotStateRef.current;
+            const now = Date.now();
+            if (!currentSettings.nim_inline_enabled || !currentSettings.nim_model || !window.__TAURI_INTERNALS__ || now < state.disabledUntil) return empty;
+            if (!model || model.isDisposed?.() || token?.isCancellationRequested) return empty;
+
+            const version = model.getVersionId?.() ?? 0;
+            const uri = model.uri.toString();
+            const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+            if (linePrefix.trim().length < 3 || /\s$/.test(linePrefix)) return empty;
+
+            const key = `${uri}:${version}:${position.lineNumber}:${position.column}:${linePrefix.slice(-80)}`;
+            if (state.cacheKey === key && state.cacheValue) {
+              return { items: [{ insertText: state.cacheValue, range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column) }] };
+            }
+
+            const waitMs = Math.max(0, 900 - (now - state.lastStartedAt));
+            if (waitMs > 0) {
+              await new Promise(resolve => setTimeout(resolve, waitMs));
+              if (token?.isCancellationRequested || model.isDisposed?.() || model.getVersionId?.() !== version) return empty;
+            }
+
+            state.lastStartedAt = Date.now();
+            const sequence = ++state.sequence;
+            const raw = await withTimeout(
+              invokeNimChat(buildCopilotPrompt(model, position), { maxOutputLength: 96, temperature: 0.1 }),
+              4500,
+              'Inline completion timed out'
+            );
+            if (token?.isCancellationRequested || sequence !== copilotStateRef.current.sequence) return empty;
+            if (model.isDisposed?.() || model.getVersionId?.() !== version) return empty;
             const currentPrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
-            if (currentPrefix !== linePrefix) return { items: [] };
-            const insertText = content.replace(/^\s*\n/, '');
+            if (currentPrefix !== linePrefix) return empty;
+
+            const insertText = sanitizeInlineCompletion(raw).replace(/^\s*\n/, '');
+            if (!insertText || currentPrefix.endsWith(insertText)) return empty;
             state.cacheKey = key;
             state.cacheValue = insertText;
+            state.failures = 0;
             return { items: [{ insertText, range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column) }] };
           } catch (error) {
+            const state = copilotStateRef.current;
+            state.failures += 1;
+            if (state.failures >= 3) state.disabledUntil = Date.now() + 30000;
             console.debug('Copilot inline completion unavailable:', error);
-            return { items: [] };
+            return empty;
           }
         },
         freeInlineCompletions: () => {}
