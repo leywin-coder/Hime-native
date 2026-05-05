@@ -6,8 +6,8 @@ const CommandPalette = ({ isOpen, onClose, files, commands, onSelect, mode }) =>
   const inputRef = useRef(null);
 
   const filteredItems = useMemo(() => {
-    const commandItems = commands.map(command => ({ ...command, type: 'command' }));
-    const fileItems = files.map(file => ({ type: 'file', label: file.split('/').pop(), detail: file, path: file, icon: '📄' }));
+    const commandItems = commands.map(command => ({ ...command, type: 'command', category: command.label.split(':')[0] || 'Commands' }));
+    const fileItems = files.map(file => ({ type: 'file', label: file.split('/').pop(), detail: file, path: file, icon: '📄', category: 'Files' }));
     const sourceItems = mode === 'commands' ? commandItems : [...commandItems, ...fileItems];
     if (!query) return sourceItems.slice(0, 20);
     const lowQuery = query.toLowerCase();
@@ -79,7 +79,7 @@ const CommandPalette = ({ isOpen, onClose, files, commands, onSelect, mode }) =>
             >
               <span style={{ fontSize: '14px' }}>{item.icon || (item.type === 'command' ? '⚡' : '📄')}</span>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
-                <span className="file-name">{item.label}</span>
+                <span className="file-name"><span className="palette-category">{item.category}</span>{item.label}</span>
                 <span className="file-path">{item.detail || (item.type === 'command' ? 'Command' : item.path)}</span>
               </div>
             </div>

@@ -1,16 +1,17 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import Editor, { DiffEditor } from "@monaco-editor/react";
 import "./App.css";
-import TerminalComponent from "./components/Terminal";
-import TreeItem from "./components/TreeItem";
 import CommandPalette from "./components/CommandPalette";
 import Toasts from "./components/Toasts";
 import ActivityBar from "./components/ActivityBar";
-import { getIconFromExtension, getLanguageFromExtension } from "./utils/language";
+import { getLanguageFromExtension } from "./utils/language";
 import SettingsPanel from "./components/SettingsPanel";
 import KeyboardShortcutsPanel from "./components/KeyboardShortcutsPanel";
+import SidebarPanels from "./components/SidebarPanels";
+import EditorArea from "./components/EditorArea";
+import TerminalTabs from "./components/TerminalTabs";
+import { useTerminals } from "./hooks/useTerminals";
 
 // ... (getLanguageFromExtension and TreeItem components remain the same)
 
@@ -53,11 +54,24 @@ function App() {
   const [showGitDiffEditor, setShowGitDiffEditor] = useState(false);
   const [gitOriginal, setGitOriginal] = useState('');
   const [gitModified, setGitModified] = useState('');
-  const [terminals, setTerminals] = useState([{ id: 'default', title: 'Terminal 1' }]);
-  const [activeTerminalId, setActiveTerminalId] = useState('default');
+  const {
+    terminals,
+    activeTerminalId,
+    setActiveTerminalId,
+    addTerminal: addTerminalTab,
+    closeTerminal,
+  } = useTerminals();
   const [debugSession, setDebugSession] = useState(null);
   const [debugEvents, setDebugEvents] = useState([]);
   const [toasts, setToasts] = useState([]);
+  const [isLoadingTree, setIsLoadingTree] = useState(true);
+  const [recentProjects, setRecentProjects] = useState(() => JSON.parse(window.localStorage.getItem('hime.recentProjects') || '[]'));
+  const [gitBranch, setGitBranch] = useState('No repo');
+  const [lspStatus, setLspStatus] = useState('Idle');
+  const [previewMode, setPreviewMode] = useState(null);
+  const [outlineItems, setOutlineItems] = useState([]);
+  const [autosaveEnabled, setAutosaveEnabled] = useState(() => window.localStorage.getItem('hime.autosave') === 'true');
+  const [formatSettings, setFormatSettings] = useState(() => JSON.parse(window.localStorage.getItem('hime.formatSettings') || '{}'));
 
   const effectiveSidebarWidth = sidebarCollapsed ? 0 : sidebarWidth;
   const effectiveTerminalHeight = terminalCollapsed ? 0 : terminalHeight;
@@ -87,12 +101,36 @@ function App() {
   const isResizingTerminal = useRef(false);
 
   const activePath = activeTabIndex >= 0 ? openFiles[activeTabIndex].path : null;
+  const activeFile = activeTabIndex >= 0 ? openFiles[activeTabIndex] : null;
+  const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
+  const binaryExtensions = new Set(['exe', 'dll', 'so', 'dylib', 'zip', 'tar', 'gz', '7z', 'rar', 'pdf', 'woff', 'woff2', 'ttf', 'otf', 'mp3', 'mp4', 'mov']);
+  const getExtension = (path = '') => path.split('.').pop()?.toLowerCase() || '';
+  const isMarkdownFile = (path = '') => ['md', 'markdown', 'mdx'].includes(getExtension(path));
+  const isImageFile = (path = '') => imageExtensions.has(getExtension(path));
+  const isKnownBinaryFile = (path = '') => binaryExtensions.has(getExtension(path));
+  const escapeHtml = (value = '') => value.replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+  const renderMarkdown = (value = '') => escapeHtml(value)
+    .replace(/^### (.*)$/gm, '<h3>$1</h3>')
+    .replace(/^## (.*)$/gm, '<h2>$1</h2>')
+    .replace(/^# (.*)$/gm, '<h1>$1</h1>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br />');
 
-  const notify = (title, message = '', type = 'info') => {
+  const notify = (title, message = '', type = 'info', action = null) => {
     const id = `${Date.now()}-${Math.random()}`;
-    setToasts(prev => [...prev, { id, title, message, type }].slice(-4));
+    setToasts(prev => [...prev, { id, title, message, type, action }].slice(-4));
     setTimeout(() => setToasts(prev => prev.filter(toast => toast.id !== id)), 3500);
   };
+
+  const rememberProject = useCallback((path) => {
+    if (!path) return;
+    setRecentProjects(prev => {
+      const next = [path, ...prev.filter(item => item !== path)].slice(0, 6);
+      window.localStorage.setItem('hime.recentProjects', JSON.stringify(next));
+      return next;
+    });
+  }, []);
 
   const languageServers = {
     rust: { command: 'rust-analyzer', extensions: ['rs'] },
@@ -108,9 +146,12 @@ function App() {
   const refreshGitStatus = async () => {
     if (!window.__TAURI_INTERNALS__) return;
     try {
-      setGitFiles(await invoke('git_status'));
+      const files = await invoke('git_status');
+      setGitFiles(files);
+      setGitBranch(files?.length ? 'Working tree' : 'Clean');
     } catch (error) {
       console.error('Failed to load git status:', error);
+      setGitBranch('No repo');
     }
   };
 
@@ -159,6 +200,7 @@ function App() {
   };
 
   const fetchTree = async () => {
+    setIsLoadingTree(true);
     try {
       if (window.__TAURI_INTERNALS__) {
         const tree = await invoke("read_dir_lazy", { path: "." });
@@ -173,6 +215,8 @@ function App() {
       }
     } catch (error) {
       console.error("Failed to fetch tree:", error);
+    } finally {
+      setIsLoadingTree(false);
     }
   };
 
@@ -242,7 +286,17 @@ function App() {
       monacoRef.current.editor.setTheme(monacoTheme);
     }  }, []);
 
- useEffect(() => {
+  useEffect(() => {
+    const savedLayout = JSON.parse(window.localStorage.getItem('hime.layout') || 'null');
+    if (savedLayout) {
+      setSidebarWidth(savedLayout.sidebarWidth ?? 250);
+      setLastSidebarWidth(savedLayout.lastSidebarWidth ?? savedLayout.sidebarWidth ?? 250);
+      setSidebarCollapsed(Boolean(savedLayout.sidebarCollapsed));
+      setTerminalHeight(savedLayout.terminalHeight ?? 200);
+      setTerminalCollapsed(Boolean(savedLayout.terminalCollapsed));
+      setLastTerminalHeight(savedLayout.lastTerminalHeight ?? savedLayout.terminalHeight ?? 200);
+      setActivePanel(savedLayout.activePanel || 'explorer');
+    }
     fetchTree();
     
     // Load settings on mount
@@ -340,6 +394,18 @@ function App() {
   }, []);
 
   useEffect(() => {
+    window.localStorage.setItem('hime.layout', JSON.stringify({
+      sidebarWidth,
+      sidebarCollapsed,
+      lastSidebarWidth,
+      terminalHeight,
+      terminalCollapsed,
+      lastTerminalHeight,
+      activePanel,
+    }));
+  }, [sidebarWidth, sidebarCollapsed, lastSidebarWidth, terminalHeight, terminalCollapsed, lastTerminalHeight, activePanel]);
+
+  useEffect(() => {
     if (!window.__TAURI_INTERNALS__) return;
     const id = setTimeout(() => {
       invoke('save_workspace_session', {
@@ -364,6 +430,7 @@ function App() {
     const existingIndex = openFiles.findIndex(f => f.path === path);
     if (existingIndex !== -1) {
       setActiveTabIndex(existingIndex);
+      setPreviewMode(openFiles[existingIndex].previewMode || null);
       const model = modelsRef.current.get(path);
       if (model && editorRef.current) editorRef.current.setModel(model);
       setIsPaletteOpen(false);
@@ -371,16 +438,55 @@ function App() {
     }
 
     try {
+      if (isImageFile(path)) {
+        const newFiles = [...openFiles, { path, isDirty: false, previewMode: 'image' }];
+        setOpenFiles(newFiles);
+        setActiveTabIndex(newFiles.length - 1);
+        setPreviewMode('image');
+        editorRef.current?.setModel(null);
+        setShowGitDiffEditor(false);
+        setIsPaletteOpen(false);
+        return;
+      }
+      if (isKnownBinaryFile(path)) {
+        const newFiles = [...openFiles, { path, isDirty: false, previewMode: 'binary' }];
+        setOpenFiles(newFiles);
+        setActiveTabIndex(newFiles.length - 1);
+        setPreviewMode('binary');
+        editorRef.current?.setModel(null);
+        setShowGitDiffEditor(false);
+        setIsPaletteOpen(false);
+        notify('Binary file not opened in editor', path, 'info');
+        return;
+      }
       let content;
       if (window.__TAURI_INTERNALS__) {
         const server = getServerForPath(path);
         if (server?.command && activeLanguageServer.current !== server.command) {
+          setLspStatus(`Starting ${server.command}`);
           invoke("start_lsp", { serverPath: server.command }).catch(console.error);
           activeLanguageServer.current = server.command;
+          setLspStatus(server.command);
         }
         content = await invoke("open_file", { path });
       } else {
         content = `// Mock content for ${path}`;
+      }
+
+      if (content.includes('\u0000')) {
+        const newFiles = [...openFiles, { path, isDirty: false, previewMode: 'binary' }];
+        setOpenFiles(newFiles);
+        setActiveTabIndex(newFiles.length - 1);
+        setPreviewMode('binary');
+        editorRef.current?.setModel(null);
+        notify('Binary file not opened in editor', path, 'info');
+        return;
+      }
+
+      const draftKey = `hime.recovery.${path}`;
+      const draft = window.localStorage.getItem(draftKey);
+      if (draft && draft !== content && window.confirm(`Recover unsaved changes for ${path}?`)) {
+        content = draft;
       }
 
       const model = monacoRef.current.editor.createModel(
@@ -390,9 +496,10 @@ function App() {
       );
       modelsRef.current.set(path, model);
       
-      const newFiles = [...openFiles, { path, isDirty: false }];
+      const newFiles = [...openFiles, { path, isDirty: Boolean(draft && draft === content), previewMode: isMarkdownFile(path) ? 'markdown' : null }];
       setOpenFiles(newFiles);
       setActiveTabIndex(newFiles.length - 1);
+      setPreviewMode(isMarkdownFile(path) ? 'markdown' : null);
       editorRef.current.setModel(model);
       setShowGitDiffEditor(false);
       setIsPaletteOpen(false);
@@ -906,12 +1013,15 @@ function App() {
       if (path && path !== "Cancelled") {
         await invoke("set_project_root", { path });
         await fetchTree();
+        setProjectRoot(path);
+        rememberProject(path);
         setOpenFiles([]);
         setActiveTabIndex(-1);
         editorRef.current?.setModel(null);
         modelsRef.current.forEach(model => model.dispose());
         modelsRef.current.clear();
         handleSettingsChange({ ...settings, last_project: path });
+        notify('Project opened', path, 'success', { label: 'Show Explorer', onClick: () => { setActivePanel('explorer'); setSidebarCollapsed(false); } });
       }
     } catch (e) { console.error(e); }
   };
@@ -956,16 +1066,8 @@ function App() {
   };
 
   const addTerminal = () => {
-    const id = `terminal-${Date.now()}`;
-    setTerminals(prev => [...prev, { id, title: `Terminal ${prev.length + 1}` }]);
-    setActiveTerminalId(id);
+    addTerminalTab();
     setTerminalHeight(220);
-  };
-
-  const closeTerminal = (id) => {
-    if (terminals.length <= 1) return;
-    setTerminals(prev => prev.filter(t => t.id !== id));
-    if (activeTerminalId === id) setActiveTerminalId(terminals.find(t => t.id !== id)?.id || 'default');
   };
 
   const startDebug = async () => {
@@ -1126,86 +1228,6 @@ function App() {
     { icon: '🔧', label: 'LSP: Restart Rust Analyzer', detail: 'Restart rust-analyzer', action: () => invoke('start_lsp', { serverPath: 'rust-analyzer' }).catch(console.error) },
   ];
 
-  const renderSidebarPanel = () => {
-    if (activePanel === 'search') {
-      return <div className="side-panel-content">
-        <h3>SEARCH</h3>
-        <div className="panel-row">
-          <input value={projectSearchQuery} onChange={e => setProjectSearchQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') runProjectSearch(); }} placeholder="Search project..." />
-          <button onClick={runProjectSearch}>Go</button>
-        </div>
-        <div className="panel-list">
-          {projectSearchResults.map((match, index) => <div key={`${match.path}:${match.line}:${index}`} className="panel-item" onClick={() => handleFileClick(match.path)}>
-            <strong>{match.path}:{match.line}</strong>
-            <span>{match.preview}</span>
-          </div>)}
-        </div>
-      </div>;
-    }
-    if (activePanel === 'problems') {
-      return <div className="side-panel-content">
-        <h3>PROBLEMS <span>{problems.length}</span></h3>
-        <div className="panel-list">
-          {problems.length === 0 && <div className="panel-empty">No diagnostics yet</div>}
-          {problems.map((problem, index) => <div key={`${problem.uri}:${index}`} className="panel-item" onClick={() => openProblem(problem)}>
-            <strong>{problem.severity} · {problem.path}:{problem.line}</strong>
-            <span>{problem.message}</span>
-          </div>)}
-        </div>
-      </div>;
-    }
-    if (activePanel === 'source') {
-      return <div className="side-panel-content">
-        <h3>SOURCE CONTROL</h3>
-        <button onClick={refreshGitStatus}>Refresh</button>
-        <div className="panel-list">
-          {gitFiles.length === 0 && <div className="panel-empty">No changes or not a git repo</div>}
-          {gitFiles.map(file => <div key={file.path} className="panel-item" onClick={() => loadGitDiff(file.path)}>
-            <strong>{file.status || 'M'} · {file.path}</strong>
-          </div>)}
-        </div>
-        {gitDiffText && <pre className="diff-preview">{gitDiffText}</pre>}
-      </div>;
-    }
-    if (activePanel === 'tasks') {
-      return <div className="side-panel-content">
-        <h3>TASKS</h3>
-        <div className="panel-row">
-          <input value={taskCommand} onChange={e => setTaskCommand(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') runTask(); }} />
-          <button onClick={() => runTask()} disabled={isTaskRunning}>{isTaskRunning ? 'Running...' : 'Run'}</button>
-        </div>
-        <div className="quick-tasks">
-          {(detectedTasks.length ? detectedTasks : ['npm run build', 'npm run lint', 'cd src-tauri && cargo check', 'cargo test', 'npm test']).map(cmd => <button key={cmd} onClick={() => { setTaskCommand(cmd); runTask(cmd); }}>{cmd}</button>)}
-        </div>
-        {taskOutput && <pre className="task-output">Exit {taskOutput.code ?? 'unknown'}\n{taskOutput.stdout}{taskOutput.stderr}</pre>}
-      </div>;
-    }
-    if (activePanel === 'debug') {
-      return <div className="side-panel-content">
-        <h3>DEBUGGER / DAP</h3>
-        <button onClick={startDebug}>{debugSession ? 'Restart Debug Session' : 'Start Debug Session'}</button>
-        {debugSession && <button onClick={() => invoke('send_debug_request', { sessionId: debugSession, command: 'continue', arguments: {} }).catch(console.error)}>Continue</button>}
-        <div className="panel-list">
-          {debugEvents.map((event, index) => <pre key={index} className="task-output">{JSON.stringify(event, null, 2)}</pre>)}
-        </div>
-      </div>;
-    }
-
-    return <>
-      <div className="sidebar-header">
-        <span>PROJECT</span>
-        <small title={projectRoot}>{projectRoot.split('/').pop()}</small>
-        <div style={{ display: 'flex', gap: '8px' }}>
-          <span onClick={() => handleNewFile(".")} title="New File" style={{ cursor: 'pointer' }}>📄+</span>
-          <span onClick={() => handleNewFolder(".")} title="New Folder" style={{ cursor: 'pointer' }}>📁+</span>
-        </div>
-      </div>
-      <div style={{ overflowY: 'auto', flex: 1 }}>
-        {fileTree.map((item) => <TreeItem key={item.path} item={item} onFileClick={handleFileClick} activePath={activePath} onDelete={handleDeleteItem} onRename={handleRenameItem} onNewFile={handleNewFile} onNewFolder={handleNewFolder} onLoadChildren={loadTreeChildren} />)}
-      </div>
-    </>;
-  };
-
   return (
     <div className="ide-container" style={{
       '--sidebar-width': `${effectiveSidebarWidth}px`,
@@ -1283,7 +1305,39 @@ function App() {
         className={`sidebar ${sidebarCollapsed ? 'collapsed' : 'resizable'}`}
         style={{ overflowY: sidebarCollapsed ? 'hidden' : 'auto' }}
       >
-        {renderSidebarPanel()}
+        <SidebarPanels
+          activePanel={activePanel}
+          explorer={{
+            projectRoot,
+            fileTree,
+            isLoading: isLoadingTree,
+            activePath,
+            onFileClick: handleFileClick,
+            onDelete: handleDeleteItem,
+            onRename: handleRenameItem,
+            onNewFile: handleNewFile,
+            onNewFolder: handleNewFolder,
+            onLoadChildren: loadTreeChildren,
+          }}
+          search={{
+            query: projectSearchQuery,
+            results: projectSearchResults,
+            onQueryChange: setProjectSearchQuery,
+            onRunSearch: runProjectSearch,
+            onOpenFile: handleFileClick,
+          }}
+          problems={{ problems, onOpenProblem: openProblem }}
+          git={{ files: gitFiles, diffText: gitDiffText, onRefresh: refreshGitStatus, onLoadDiff: loadGitDiff }}
+          tasks={{
+            command: taskCommand,
+            output: taskOutput,
+            isRunning: isTaskRunning,
+            detectedTasks,
+            onCommandChange: setTaskCommand,
+            onRunTask: runTask,
+          }}
+          debug={{ session: debugSession, events: debugEvents, onStartDebug: startDebug }}
+        />
         
         {/* Sidebar Resizer */}
         <div 
@@ -1296,72 +1350,34 @@ function App() {
       </div>
 
       {/* Editor Area */}
-      <div 
-        className={`editor-area ${isDragOverEditor ? 'drag-over' : ''}`}
-        onDrop={(e) => {
-          e.preventDefault();
-          setIsDragOverEditor(false);
-          const path = e.dataTransfer.getData('text/plain');
-          if (path) handleFileClick(path);
+      <EditorArea
+        isDragOver={isDragOverEditor}
+        openFiles={openFiles}
+        activeTabIndex={activeTabIndex}
+        showGitDiffEditor={showGitDiffEditor}
+        gitOriginal={gitOriginal}
+        gitModified={gitModified}
+        gitDiffText={gitDiffText}
+        onFileDrop={handleFileClick}
+        onDragOverChange={setIsDragOverEditor}
+        onTabClick={handleTabClick}
+        onCloseTab={handleCloseTab}
+        onEditorDidMount={handleEditorDidMount}
+        welcome={{
+          projectRoot,
+          recentProjects,
+          onOpenFolder: handleOpenFilePicker,
+          onOpenRecent: async (path) => {
+            if (!window.__TAURI_INTERNALS__) return;
+            await invoke('set_project_root', { path });
+            setProjectRoot(path);
+            rememberProject(path);
+            await fetchTree();
+          },
+          onOpenSettings: () => setIsSettingsOpen(true),
+          onOpenPalette: openPalette,
         }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'copy';
-          setIsDragOverEditor(true);
-        }}
-        onDragLeave={() => setIsDragOverEditor(false)}
-        onDragEnd={() => setIsDragOverEditor(false)}
-      >
-        <div className="tab-bar">
-          {openFiles.map((file, index) => (
-            <div 
-              key={file.path} 
-              className={`tab ${index === activeTabIndex ? 'active' : ''}`}
-              onClick={() => handleTabClick(index)}
-            >
-              <span className="tab-name">{getIconFromExtension(file.path)} {file.path.split('/').pop()}</span>
-              {file.isDirty && <span className="dirty-dot">●</span>}
-              <span className="close-btn" onClick={(e) => { e.stopPropagation(); handleCloseTab(index); }}>×</span>
-            </div>
-          ))}
-          {openFiles.length === 0 && (
-            <div style={{ padding: '8px 15px', fontSize: '12px', color: 'var(--disabled-text)' }}>
-              No files open
-            </div>
-          )}
-        </div>
-        <div style={{ flex: 1, minHeight: 0 }}>
-          {showGitDiffEditor ? <DiffEditor
-            height="100%"
-            theme="hime-darcula"
-            original={gitOriginal}
-            modified={gitModified || gitDiffText}
-            language="diff"
-            options={{ readOnly: true, automaticLayout: true }}
-          /> : <Editor
-            height="100%"
-            theme="hime-darcula"
-            onMount={handleEditorDidMount}
-            options={{
-              minimap: { enabled: false },
-              fontSize: 14,
-              fontFamily: '"JetBrains Mono", monospace',
-              backgroundColor: '#2B2D30',
-              automaticLayout: true,
-              padding: { top: 10 },
-              scrollbar: {
-                vertical: 'visible',
-                horizontal: 'visible',
-                useShadows: false,
-                verticalHasArrows: false,
-                horizontalHasArrows: false,
-                verticalScrollbarSize: 10,
-                horizontalScrollbarSize: 10
-              }
-            }}
-          />}
-        </div>
-      </div>
+      />
 
       {/* Terminal Panel */}
       <div className="terminal-panel">
@@ -1372,18 +1388,28 @@ function App() {
             document.body.style.cursor = 'row-resize';
           }}
         />
-        <div className="terminal-tabs">
-          {terminals.map(term => <button key={term.id} className={term.id === activeTerminalId ? 'active' : ''} onClick={() => setActiveTerminalId(term.id)}>{term.title}</button>)}
-          <button onClick={addTerminal}>+</button>
-        </div>
-        {terminals.map(term => <TerminalComponent key={term.id} terminalId={term.id} title={term.title} active={term.id === activeTerminalId} onClose={() => closeTerminal(term.id)} />)}
+        <TerminalTabs
+          terminals={terminals}
+          activeTerminalId={activeTerminalId}
+          onActivate={setActiveTerminalId}
+          onAdd={addTerminal}
+          onClose={closeTerminal}
+        />
       </div>
 
       {/* Status Bar */}
       <div className="status-bar">
         <div className="status-bar-item" title="Git Branch">
           <span>🌿</span>
-          <span>main</span>
+          <span>{gitBranch}</span>
+        </div>
+        <div className="status-bar-item" title="Language server status">
+          <span>🔧</span>
+          <span>{lspStatus}</span>
+        </div>
+        <div className="status-bar-item" title="Task status">
+          <span>▶</span>
+          <span>{isTaskRunning ? 'Task running' : taskOutput?.code != null ? `Task exit ${taskOutput.code}` : 'No task'}</span>
         </div>
         
         <div style={{ flex: 1 }}></div>
@@ -1394,6 +1420,9 @@ function App() {
         
         <div className="status-bar-item">
           UTF-8
+        </div>
+        <div className="status-bar-item">
+          LF
         </div>
         
         <div className="status-bar-item">

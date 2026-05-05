@@ -647,5 +647,70 @@ body {
   font-size: 12px;
 }
 
+.toast-action,
+.welcome-actions button,
+.recent-projects-list button {
+  align-self: flex-start;
+  background: var(--accent-color);
+  color: white;
+  border: 0;
+  border-radius: 4px;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+
+.palette-category {
+  display: inline-block;
+  min-width: 72px;
+  margin-right: 8px;
+  color: var(--disabled-text);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+
+.welcome-screen {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at top, var(--header-bg), var(--editor-bg));
+}
+
+.welcome-card {
+  width: min(720px, calc(100% - 48px));
+  padding: 32px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--window-bg) 88%, transparent);
+  box-shadow: 0 18px 60px rgba(0,0,0,.25);
+}
+
+.welcome-kicker,
+.welcome-section h2 {
+  color: var(--disabled-text);
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  font-size: 11px;
+}
+
+.welcome-card h1 { margin: 6px 0; }
+.welcome-card p { color: var(--disabled-text); }
+.welcome-actions { display: flex; gap: 8px; margin: 18px 0 24px; }
+.welcome-section { margin-top: 18px; }
+.welcome-project { color: var(--text-color); word-break: break-all; }
+.recent-projects-list { display: grid; gap: 8px; }
+.recent-projects-list button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: var(--sidebar-hover); }
+.empty-state,
+.panel-loading {
+  margin: 12px;
+  padding: 14px;
+  color: var(--disabled-text);
+  border: 1px dashed var(--border-color);
+  border-radius: 8px;
+  text-align: center;
+  font-size: 12px;
+}
+.empty-state.compact { margin: 8px 0; }
+
 .toast.success { border-left-color: #4caf50; }
 .toast.error { border-left-color: #f44336; }
