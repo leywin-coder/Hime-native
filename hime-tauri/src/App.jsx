@@ -105,9 +105,14 @@ function App() {
   const activeLanguageServer = useRef(null);
   const isResizingSidebar = useRef(false);
   const isResizingTerminal = useRef(false);
+  const openFilesRef = useRef(openFiles);
   const settingsRef = useRef(settings);
   const copilotStateRef = useRef({ lastStartedAt: 0, sequence: 0, cacheKey: '', cacheValue: '', disabledUntil: 0, failures: 0 });
   const copilotProviderDisposableRef = useRef(null);
+
+  useEffect(() => {
+    openFilesRef.current = openFiles;
+  }, [openFiles]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -1149,23 +1154,31 @@ function App() {
       setCursorPos({ ln: e.position.lineNumber, col: e.position.column });
     });
 
-    // LSP didChange (debounced)
+    // LSP/recovery didChange (debounced). Keep typing side effects off Monaco's hot path.
     let debounceTimer;
+    let recoveryTimer;
     editor.onDidChangeModelContent(() => {
-      // Mark as dirty
       const model = editor.getModel();
       if (model) {
-        const path = model.uri.fsPath;
-        window.localStorage.setItem(`hime.recovery.${path}`, model.getValue());
-        setOpenFiles(prev => prev.map(f => 
-          f.path === path ? { ...f, isDirty: true } : f
-        ));
+        const path = model.uri.fsPath || model.uri.path;
+        const file = openFilesRef.current.find(f => f.path === path);
+        if (file && !file.isDirty) {
+          setOpenFiles(prev => prev.map(f => f.path === path ? { ...f, isDirty: true } : f));
+        }
+        clearTimeout(recoveryTimer);
+        recoveryTimer = setTimeout(() => {
+          try {
+            if (!model.isDisposed?.()) window.localStorage.setItem(`hime.recovery.${path}`, model.getValue());
+          } catch (error) {
+            console.debug('Recovery write skipped:', error);
+          }
+        }, 1000);
       }
 
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         const model = editor.getModel();
-        if (model) {
+        if (model && !model.isDisposed?.()) {
           sendLspNotification("textDocument/didChange", {
             textDocument: {
               uri: model.uri.toString(),
