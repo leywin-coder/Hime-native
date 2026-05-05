@@ -123,7 +123,17 @@ function App() {
 
   const activePath = activeTabIndex >= 0 ? openFiles[activeTabIndex].path : null;
   const activeFile = activeTabIndex >= 0 ? openFiles[activeTabIndex] : null;
-  const activeFileContent = activePath ? modelsRef.current.get(activePath)?.getValue() || '' : '';
+  const getModelValueSafe = (pathOrModel) => {
+    const model = typeof pathOrModel === 'string' ? modelsRef.current.get(pathOrModel) : pathOrModel;
+    if (!model || model.isDisposed?.()) return '';
+    try {
+      return model.getValue();
+    } catch (error) {
+      console.debug('Model value unavailable:', error);
+      return '';
+    }
+  };
+  const activeFileContent = activePath ? getModelValueSafe(activePath) : '';
   const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
   const binaryExtensions = new Set(['exe', 'dll', 'so', 'dylib', 'zip', 'tar', 'gz', '7z', 'rar', 'pdf', 'woff', 'woff2', 'ttf', 'otf', 'mp3', 'mp4', 'mov']);
   const getExtension = (path = '') => path.split('.').pop()?.toLowerCase() || '';
@@ -197,7 +207,7 @@ function App() {
   };
 
   const buildCopilotPrompt = (model, position) => {
-    const text = model.getValue();
+    const text = getModelValueSafe(model);
     const offset = model.getOffsetAt(position);
     const before = text.slice(Math.max(0, offset - 4000), offset);
     const after = text.slice(offset, Math.min(text.length, offset + 1200));
@@ -734,14 +744,14 @@ function App() {
           modelsRef.current.delete(oldPath);
           
           const newModel = monacoRef.current.editor.createModel(
-            model.getValue(),
+            getModelValueSafe(model),
             getLanguageFromExtension(newPath),
             monacoRef.current.Uri.file(newPath)
           );
           modelsRef.current.set(newPath, newModel);
           
           setOpenFiles(prev => prev.map(f => f.path === oldPath ? { ...f, path: newPath } : f));
-          model.dispose();
+          if (!model.isDisposed?.()) model.dispose();
           if (index === activeTabIndex) editorRef.current.setModel(newModel);
         }
       } catch (e) { alert(e); }
@@ -844,14 +854,14 @@ function App() {
 
   const handleSave = async () => {
     const model = editorRef.current?.getModel();
-    if (!model) return;
+    if (!model || model.isDisposed?.()) return;
 
     if (formatOnSave) {
       await editorRef.current?.getAction('editor.action.formatDocument')?.run().catch(() => {});
     }
 
     const path = model.uri.fsPath;
-    const content = model.getValue();
+    const content = getModelValueSafe(model);
 
     try {
       if (window.__TAURI_INTERNALS__) {
@@ -1177,7 +1187,7 @@ function App() {
         clearTimeout(recoveryTimer);
         recoveryTimer = setTimeout(() => {
           try {
-            if (!model.isDisposed?.()) window.localStorage.setItem(`hime.recovery.${path}`, model.getValue());
+            if (!model.isDisposed?.()) window.localStorage.setItem(`hime.recovery.${path}`, getModelValueSafe(model));
           } catch (error) {
             console.debug('Recovery write skipped:', error);
           }
@@ -1193,7 +1203,7 @@ function App() {
               uri: model.uri.toString(),
               version: (model.version || 0) + 1
             },
-            contentChanges: [{ text: model.getValue() }]
+            contentChanges: [{ text: getModelValueSafe(model) }]
           });
           model.version = (model.version || 0) + 1;
           if (autosaveEnabled) handleSave();
@@ -1237,7 +1247,7 @@ function App() {
         const path = openFiles[i].path;
         const model = modelsRef.current.get(path);
         if (model) {
-          await invoke("save_file", { path, content: model.getValue() });
+          await invoke("save_file", { path, content: getModelValueSafe(model) });
           window.localStorage.removeItem(`hime.recovery.${path}`);
           setOpenFiles(prev => prev.map((f, idx) => idx === i ? { ...f, isDirty: false } : f));
         }
@@ -1589,7 +1599,7 @@ function App() {
         onEditorDidMount={handleEditorDidMount}
         activeFile={activeFile}
         previewMode={previewMode}
-        markdownHtml={renderMarkdown(modelsRef.current.get(activePath)?.getValue() || '')}
+        markdownHtml={renderMarkdown(getModelValueSafe(activePath))}
         imageSrc={getPreviewImageSrc(activePath)}
         welcome={{
           projectRoot,
