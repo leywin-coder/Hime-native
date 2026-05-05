@@ -1,3 +1,4 @@
+use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
 use std::collections::HashMap;
 use std::fs;
@@ -9,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_log::{Target, TargetKind};
 
 struct TerminalState {
     sessions: Arc<Mutex<HashMap<String, TerminalSession>>>,
@@ -29,19 +31,67 @@ impl TerminalState {
 }
 
 struct LspState {
-    child: Arc<Mutex<Option<std::process::Child>>>,
-    stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
+    sessions: Arc<Mutex<HashMap<String, LspSession>>>,
+    default_session_id: Arc<Mutex<Option<String>>>,
     next_id: AtomicU32,
+}
+
+struct LspSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    server_path: String,
+    root: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct LspSessionInfo {
+    session_id: String,
+    server_path: String,
+    root: Option<String>,
 }
 
 impl LspState {
     fn new() -> Self {
         Self {
-            child: Arc::new(Mutex::new(None)),
-            stdin: Arc::new(Mutex::new(None)),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            default_session_id: Arc::new(Mutex::new(None)),
             next_id: AtomicU32::new(1),
         }
     }
+}
+
+struct WatcherState {
+    watcher: Mutex<Option<RecommendedWatcher>>,
+}
+
+impl WatcherState {
+    fn new() -> Self {
+        Self {
+            watcher: Mutex::new(None),
+        }
+    }
+}
+
+struct TaskState {
+    running: Arc<Mutex<HashMap<String, u32>>>,
+    history: Arc<Mutex<Vec<TaskHistoryEntry>>>,
+}
+
+impl TaskState {
+    fn new() -> Self {
+        Self {
+            running: Arc::new(Mutex::new(HashMap::new())),
+            history: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct TaskHistoryEntry {
+    task_id: String,
+    command: String,
+    status: String,
+    code: Option<i32>,
 }
 
 struct ProjectState {
@@ -129,15 +179,19 @@ fn shell_command(cwd: &Path) -> CommandBuilder {
     }
 }
 
-#[tauri::command]
-fn start_lsp(
+fn spawn_lsp_session(
     app: AppHandle,
-    state: tauri::State<LspState>,
+    state: &tauri::State<LspState>,
+    session_id: String,
     server_path: String,
+    root: Option<String>,
 ) -> Result<(), String> {
-    stop_lsp(state.clone())?;
-
-    let mut child = std::process::Command::new(server_path)
+    let _ = stop_lsp_session(state.clone(), session_id.clone());
+    let mut command = std::process::Command::new(&server_path);
+    if let Some(root) = &root {
+        command.current_dir(root);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -149,12 +203,12 @@ fn start_lsp(
     let stderr = child.stderr.take().ok_or("Failed to open LSP stderr")?;
 
     let app_handle = app.clone();
+    let stdout_id = session_id.clone();
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = String::new();
             let mut content_length = 0usize;
-
             loop {
                 line.clear();
                 match reader.read_line(&mut line) {
@@ -170,21 +224,30 @@ fn start_lsp(
                         }
                     }
                     Err(err) => {
-                        let _ = app_handle.emit("lsp-error", err.to_string());
+                        let _ = app_handle.emit(
+                            "lsp-error",
+                            serde_json::json!({"session_id": stdout_id, "error": err.to_string()}),
+                        );
                         return;
                     }
                 }
             }
-
             if content_length > 0 {
                 let mut body = vec![0u8; content_length];
                 match reader.read_exact(&mut body) {
                     Ok(_) => {
                         let message = String::from_utf8_lossy(&body).to_string();
-                        let _ = app_handle.emit("lsp-message", message);
+                        let _ = app_handle.emit("lsp-message", message.clone());
+                        let _ = app_handle.emit(
+                            "lsp-message-v2",
+                            serde_json::json!({ "session_id": stdout_id, "message": message }),
+                        );
                     }
                     Err(err) => {
-                        let _ = app_handle.emit("lsp-error", err.to_string());
+                        let _ = app_handle.emit(
+                            "lsp-error",
+                            serde_json::json!({"session_id": stdout_id, "error": err.to_string()}),
+                        );
                         return;
                     }
                 }
@@ -193,25 +256,92 @@ fn start_lsp(
     });
 
     let err_handle = app.clone();
+    let stderr_id = session_id.clone();
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = err_handle.emit("lsp-stderr", line);
+            let _ = err_handle.emit("lsp-stderr", line.clone());
+            let _ = err_handle.emit(
+                "lsp-stderr-v2",
+                serde_json::json!({ "session_id": stderr_id, "data": line }),
+            );
         }
     });
 
-    *state.stdin.lock().map_err(|e| e.to_string())? = Some(stdin);
-    *state.child.lock().map_err(|e| e.to_string())? = Some(child);
+    state.sessions.lock().map_err(|e| e.to_string())?.insert(
+        session_id.clone(),
+        LspSession {
+            child,
+            stdin,
+            server_path,
+            root,
+        },
+    );
+    *state.default_session_id.lock().map_err(|e| e.to_string())? = Some(session_id);
     Ok(())
 }
 
 #[tauri::command]
+fn start_lsp(
+    app: AppHandle,
+    state: tauri::State<LspState>,
+    server_path: String,
+) -> Result<(), String> {
+    spawn_lsp_session(app, &state, "default".into(), server_path, None)
+}
+
+#[tauri::command]
+fn start_lsp_session(
+    app: AppHandle,
+    state: tauri::State<LspState>,
+    session_id: String,
+    server_path: String,
+    root: Option<String>,
+) -> Result<(), String> {
+    spawn_lsp_session(app, &state, session_id, server_path, root)
+}
+
+#[tauri::command]
 fn stop_lsp(state: tauri::State<LspState>) -> Result<(), String> {
-    *state.stdin.lock().map_err(|e| e.to_string())? = None;
-    if let Some(mut child) = state.child.lock().map_err(|e| e.to_string())?.take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    let id = state
+        .default_session_id
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .unwrap_or_else(|| "default".into());
+    stop_lsp_session(state, id)
+}
+
+#[tauri::command]
+fn stop_lsp_session(state: tauri::State<LspState>, session_id: String) -> Result<(), String> {
+    if let Some(mut session) = state
+        .sessions
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&session_id)
+    {
+        let _ = session.child.kill();
+        let _ = session.child.wait();
+    }
+    let mut default = state.default_session_id.lock().map_err(|e| e.to_string())?;
+    if default.as_deref() == Some(&session_id) {
+        *default = None;
     }
     Ok(())
+}
+
+#[tauri::command]
+fn list_lsp_sessions(state: tauri::State<LspState>) -> Result<Vec<LspSessionInfo>, String> {
+    Ok(state
+        .sessions
+        .lock()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|(session_id, session)| LspSessionInfo {
+            session_id: session_id.clone(),
+            server_path: session.server_path.clone(),
+            root: session.root.clone(),
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -221,17 +351,35 @@ fn get_next_lsp_id(state: tauri::State<LspState>) -> u32 {
 
 #[tauri::command]
 fn send_lsp_message(state: tauri::State<LspState>, message: String) -> Result<(), String> {
-    let mut stdin_guard = state.stdin.lock().map_err(|e| e.to_string())?;
-    let stdin = stdin_guard.as_mut().ok_or("LSP server is not running")?;
+    let id = state
+        .default_session_id
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .unwrap_or_else(|| "default".into());
+    send_lsp_message_to_session(state, id, message)
+}
+
+#[tauri::command]
+fn send_lsp_message_to_session(
+    state: tauri::State<LspState>,
+    session_id: String,
+    message: String,
+) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|e| e.to_string())?;
+    let session = guard
+        .get_mut(&session_id)
+        .ok_or("LSP session is not running")?;
     let content = format!(
         "Content-Length: {}\r\n\r\n{}",
         message.as_bytes().len(),
         message
     );
-    stdin
+    session
+        .stdin
         .write_all(content.as_bytes())
         .map_err(|e| e.to_string())?;
-    stdin.flush().map_err(|e| e.to_string())
+    session.stdin.flush().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -536,35 +684,48 @@ fn read_dir_lazy(
 }
 
 #[tauri::command]
-fn start_file_watcher(app: AppHandle, state: tauri::State<ProjectState>) -> Result<(), String> {
+fn start_file_watcher(
+    app: AppHandle,
+    state: tauri::State<ProjectState>,
+    watcher_state: tauri::State<WatcherState>,
+) -> Result<(), String> {
     let root = project_root(&state)?;
-    thread::spawn(move || {
-        let mut last_signature = String::new();
-        loop {
-            let signature = fs::read_dir(&root)
-                .map(|rd| {
-                    rd.filter_map(Result::ok)
-                        .filter_map(|e| {
-                            let md = e.metadata().ok()?;
-                            let modified = md
-                                .modified()
-                                .ok()?
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .ok()?
-                                .as_secs();
-                            Some(format!("{}:{}", e.file_name().to_string_lossy(), modified))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("|")
-                })
-                .unwrap_or_default();
-            if !last_signature.is_empty() && signature != last_signature {
-                let _ = app.emit("workspace-changed", serde_json::json!({ "path": "." }));
+    let emit_root = root.clone();
+    let mut watcher = RecommendedWatcher::new(
+        move |res: notify::Result<notify::Event>| {
+            if let Ok(event) = res {
+                let kind = match event.kind {
+                    EventKind::Create(_) => "created",
+                    EventKind::Modify(_) => "changed",
+                    EventKind::Remove(_) => "deleted",
+                    _ => "changed",
+                };
+                for path in event.paths {
+                    let rel = path
+                        .strip_prefix(&emit_root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .to_string();
+                    let _ = app.emit(
+                        "workspace-changed",
+                        serde_json::json!({ "path": rel, "kind": kind }),
+                    );
+                }
             }
-            last_signature = signature;
-            thread::sleep(std::time::Duration::from_secs(2));
-        }
-    });
+        },
+        Config::default(),
+    )
+    .map_err(|e| e.to_string())?;
+    watcher
+        .watch(&root, RecursiveMode::Recursive)
+        .map_err(|e| e.to_string())?;
+    *watcher_state.watcher.lock().map_err(|e| e.to_string())? = Some(watcher);
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_file_watcher(watcher_state: tauri::State<WatcherState>) -> Result<(), String> {
+    *watcher_state.watcher.lock().map_err(|e| e.to_string())? = None;
     Ok(())
 }
 
@@ -654,6 +815,16 @@ fn current_project_root(state: tauri::State<ProjectState>) -> Result<String, Str
 
 fn ignored_name(name: &str) -> bool {
     matches!(name, ".git" | "node_modules" | "target" | "dist")
+}
+
+#[cfg(debug_assertions)]
+fn log_level_filter() -> log::LevelFilter {
+    log::LevelFilter::Debug
+}
+
+#[cfg(not(debug_assertions))]
+fn log_level_filter() -> log::LevelFilter {
+    log::LevelFilter::Info
 }
 
 fn search_file(root: &Path, file: &Path, query: &str, matches: &mut Vec<SearchMatch>) {
@@ -760,7 +931,10 @@ fn git_diff(state: tauri::State<ProjectState>, path: Option<String>) -> Result<S
 }
 
 #[tauri::command]
-fn git_diff_content(state: tauri::State<ProjectState>, path: String) -> Result<GitDiffContent, String> {
+fn git_diff_content(
+    state: tauri::State<ProjectState>,
+    path: String,
+) -> Result<GitDiffContent, String> {
     ensure_safe_relative_path(&path)?;
     let root = project_root(&state)?;
     let original_output = Command::new("git")
@@ -775,6 +949,82 @@ fn git_diff_content(state: tauri::State<ProjectState>, path: String) -> Result<G
     };
     let modified = fs::read_to_string(root.join(path)).unwrap_or_default();
     Ok(GitDiffContent { original, modified })
+}
+
+fn run_git(root: PathBuf, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).to_string())
+    }
+}
+
+#[tauri::command]
+fn git_stage(state: tauri::State<ProjectState>, paths: Vec<String>) -> Result<String, String> {
+    for path in &paths {
+        ensure_safe_relative_path(path)?;
+    }
+    let mut args = vec!["add", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    run_git(project_root(&state)?, &args)
+}
+
+#[tauri::command]
+fn git_unstage(state: tauri::State<ProjectState>, paths: Vec<String>) -> Result<String, String> {
+    for path in &paths {
+        ensure_safe_relative_path(path)?;
+    }
+    let mut args = vec!["restore", "--staged", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    run_git(project_root(&state)?, &args)
+}
+
+#[tauri::command]
+fn git_commit(state: tauri::State<ProjectState>, message: String) -> Result<String, String> {
+    if message.trim().is_empty() {
+        return Err("Commit message is required".into());
+    }
+    run_git(project_root(&state)?, &["commit", "-m", message.trim()])
+}
+
+#[tauri::command]
+fn git_branches(state: tauri::State<ProjectState>) -> Result<Vec<String>, String> {
+    Ok(run_git(
+        project_root(&state)?,
+        &["branch", "--format", "%(refname:short)"],
+    )?
+    .lines()
+    .map(str::to_string)
+    .collect())
+}
+
+#[tauri::command]
+fn git_switch_branch(state: tauri::State<ProjectState>, branch: String) -> Result<String, String> {
+    if branch.trim().is_empty() {
+        return Err("Branch name is required".into());
+    }
+    run_git(project_root(&state)?, &["switch", branch.trim()])
+}
+
+#[tauri::command]
+fn git_pull(state: tauri::State<ProjectState>) -> Result<String, String> {
+    run_git(project_root(&state)?, &["pull", "--ff-only"])
+}
+
+#[tauri::command]
+fn git_push(state: tauri::State<ProjectState>) -> Result<String, String> {
+    run_git(project_root(&state)?, &["push"])
+}
+
+#[tauri::command]
+fn git_blame(state: tauri::State<ProjectState>, path: String) -> Result<String, String> {
+    ensure_safe_relative_path(&path)?;
+    run_git(project_root(&state)?, &["blame", "--", &path])
 }
 
 #[tauri::command]
@@ -838,11 +1088,23 @@ fn detect_tasks(state: tauri::State<ProjectState>) -> Result<Vec<String>, String
 fn run_task_stream(
     app: AppHandle,
     state: tauri::State<ProjectState>,
+    task_state: tauri::State<TaskState>,
     command: String,
 ) -> Result<String, String> {
     let root = project_root(&state)?;
     let task_id = uuid::Uuid::new_v4().to_string();
     let emit_id = task_id.clone();
+    let running = task_state.running.clone();
+    let history = task_state.history.clone();
+    history
+        .lock()
+        .map_err(|e| e.to_string())?
+        .push(TaskHistoryEntry {
+            task_id: task_id.clone(),
+            command: command.clone(),
+            status: "running".into(),
+            code: None,
+        });
     thread::spawn(move || {
         let spawn_result = if cfg!(windows) {
             Command::new("cmd")
@@ -881,13 +1143,64 @@ fn run_task_stream(
                 }
             });
         }
+        let _ = running
+            .lock()
+            .map(|mut tasks| tasks.insert(emit_id.clone(), child.id()));
         let code = child.wait().ok().and_then(|s| s.code());
+        let was_running = running
+            .lock()
+            .map(|mut tasks| tasks.remove(&emit_id).is_some())
+            .unwrap_or(false);
+        if let Ok(mut entries) = history.lock() {
+            if let Some(entry) = entries
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.task_id == emit_id)
+            {
+                entry.status = if was_running { "finished" } else { "cancelled" }.into();
+                entry.code = code;
+            }
+        }
         let _ = app.emit(
             "task-finished",
-            serde_json::json!({ "task_id": emit_id, "code": code }),
+            serde_json::json!({ "task_id": emit_id, "code": code, "cancelled": !was_running }),
         );
     });
     Ok(task_id)
+}
+
+#[tauri::command]
+fn cancel_task(task_state: tauri::State<TaskState>, task_id: String) -> Result<(), String> {
+    let mut running = task_state.running.lock().map_err(|e| e.to_string())?;
+    let pid = running.remove(&task_id).ok_or("Task is not running")?;
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .output();
+    #[cfg(not(windows))]
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .output();
+    if let Ok(mut entries) = task_state.history.lock() {
+        if let Some(entry) = entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.task_id == task_id)
+        {
+            entry.status = "cancelled".into();
+            entry.code = None;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn task_history(task_state: tauri::State<TaskState>) -> Result<Vec<TaskHistoryEntry>, String> {
+    Ok(task_state
+        .history
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone())
 }
 
 #[tauri::command]
@@ -966,8 +1279,21 @@ pub fn run() {
             });
             app.manage(TerminalState::new());
             app.manage(LspState::new());
+            app.manage(WatcherState::new());
+            app.manage(TaskState::new());
             Ok(())
         })
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log_level_filter())
+                .targets([
+                    Target::new(TargetKind::Stdout),
+                    Target::new(TargetKind::LogDir {
+                        file_name: Some("hime-native".into()),
+                    }),
+                ])
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -982,12 +1308,23 @@ pub fn run() {
             read_dir,
             read_dir_lazy,
             start_file_watcher,
+            stop_file_watcher,
             search_project,
             git_status,
             git_diff,
             git_diff_content,
+            git_stage,
+            git_unstage,
+            git_commit,
+            git_branches,
+            git_switch_branch,
+            git_pull,
+            git_push,
+            git_blame,
             run_task,
             run_task_stream,
+            cancel_task,
+            task_history,
             detect_tasks,
             start_debug_session,
             send_debug_request,
@@ -1000,8 +1337,12 @@ pub fn run() {
             save_settings,
             load_settings,
             start_lsp,
+            start_lsp_session,
             stop_lsp,
+            stop_lsp_session,
+            list_lsp_sessions,
             send_lsp_message,
+            send_lsp_message_to_session,
             get_next_lsp_id,
             open_file_picker
         ])

@@ -3,13 +3,13 @@
 ## Biggest next priorities
 
 - [ ] Rust backend module split
-- [ ] Real multi-LSP backend
-- [ ] Native recursive file watcher
+- [x] Real multi-LSP backend
+- [x] Native recursive file watcher
 - [ ] Git stage/commit workflow
-- [ ] Task cancellation/history
+- [x] Task cancellation/history
 - [ ] Real DAP debugger
 - [ ] Split editor panes
-- [ ] Recent projects/welcome screen
+- [x] Recent projects/welcome screen
 
 ---
 
@@ -51,20 +51,20 @@ src-tauri/src/
 
 Continue splitting `src/App.jsx` into focused components and hooks:
 
-- [ ] `SidebarPanels.jsx`
-- [ ] `ExplorerPanel.jsx`
-- [ ] `SearchPanel.jsx`
-- [ ] `ProblemsPanel.jsx`
-- [ ] `GitPanel.jsx`
-- [ ] `TasksPanel.jsx`
-- [ ] `DebugPanel.jsx`
-- [ ] `EditorArea.jsx`
-- [ ] `TerminalTabs.jsx`
+- [x] `SidebarPanels.jsx`
+- [x] `ExplorerPanel.jsx`
+- [x] `SearchPanel.jsx`
+- [x] `ProblemsPanel.jsx`
+- [x] `GitPanel.jsx`
+- [x] `TasksPanel.jsx`
+- [x] `DebugPanel.jsx`
+- [x] `EditorArea.jsx`
+- [x] `TerminalTabs.jsx`
 - [ ] `useWorkspace.js`
 - [ ] `useLsp.js`
 - [ ] `useGit.js`
 - [ ] `useTasks.js`
-- [ ] `useTerminals.js`
+- [x] `useTerminals.js`
 
 ---
 
@@ -76,11 +76,11 @@ Current frontend has language-server config, but backend still effectively handl
 
 Needed:
 
-- [ ] Multiple simultaneous LSP sessions
-- [ ] Session map keyed by language/server ID
-- [ ] Start/stop/list LSP sessions
-- [ ] Route LSP messages by session ID
-- [ ] Per-language root/capabilities
+- [x] Multiple simultaneous LSP sessions
+- [x] Session map keyed by language/server ID
+- [x] Start/stop/list LSP sessions
+- [x] Route LSP messages by session ID
+- [x] Per-language root/capabilities
 
 Example backend shape:
 
@@ -94,11 +94,11 @@ Current watcher is a polling scaffold.
 
 Needed:
 
-- [ ] Use Rust `notify` crate
-- [ ] Recursive project watching
+- [x] Use Rust `notify` crate
+- [x] Recursive project watching
 - [ ] Debounce events
-- [ ] Emit changed/created/deleted/renamed events
-- [ ] Stop/restart watcher when project root changes
+- [x] Emit changed/created/deleted/renamed events
+- [x] Stop/restart watcher when project root changes
 
 ### Full Debugger / DAP
 
@@ -122,12 +122,12 @@ Streaming task output exists.
 
 Still needed:
 
-- [ ] Cancel running task
+- [x] Cancel running task
 - [ ] Multiple concurrent tasks UI
-- [ ] Task history
-- [ ] Task status badges
+- [x] Task history
+- [x] Task status badges
 - [ ] Problem matchers
-- [ ] Build/test task templates
+- [x] Build/test task templates
 
 ### Git operations
 
@@ -135,11 +135,11 @@ Status and diff exist.
 
 Still needed:
 
-- [ ] Stage / unstage files
-- [ ] Commit UI
-- [ ] Branch switch
-- [ ] Pull / push
-- [ ] Git blame
+- [x] Stage / unstage files
+- [x] Commit UI
+- [x] Branch switch
+- [x] Pull / push
+- [x] Git blame
 - [ ] File history
 - [ ] Merge conflict helpers
 
@@ -149,9 +149,9 @@ Real original/modified content exists for files.
 
 Still needed:
 
-- [ ] Clicking changed file reliably opens side-by-side diff
-- [ ] New file support
-- [ ] Deleted file support
+- [x] Clicking changed file reliably opens side-by-side diff
+- [x] New file support
+- [x] Deleted file support
 - [ ] Renamed file support
 - [ ] Inline/side-by-side toggle
 
@@ -184,64 +184,64 @@ Still needed:
 
 - [ ] Split editor panes
 - [ ] Drag/drop tabs
-- [ ] Markdown preview
-- [ ] Image preview
-- [ ] Large/binary file detection
-- [ ] Autosave
-- [ ] File recovery after crash
+- [x] Markdown preview
+- [x] Image preview
+- [x] Large/binary file detection
+- [x] Autosave
+- [x] File recovery after crash
 - [ ] Editable keybindings
 - [ ] Snippets
 - [ ] Breadcrumbs
-- [ ] Outline / symbols panel
+- [x] Outline / symbols panel
 - [ ] Go to symbol in file/workspace
 - [ ] Code actions / quick fixes
 - [ ] Inline diagnostics decorations
-- [ ] Better format-on-save settings per language
+- [x] Better format-on-save settings per language
 
 ---
 
 ## Priority 4: UX / app polish
 
-- [ ] Welcome screen
-- [ ] Recent projects UI
-- [ ] Better settings page
-- [ ] Loading states
-- [ ] Better empty states
-- [ ] Command palette categories
-- [ ] Notifications with actions
+- [x] Welcome screen
+- [x] Recent projects UI
+- [x] Better settings page
+- [x] Loading states
+- [x] Better empty states
+- [x] Command palette categories
+- [x] Notifications with actions
 - [ ] Status bar real data:
-  - [ ] Git branch
-  - [ ] LSP status
-  - [ ] Task status
-  - [ ] Current line ending
-  - [ ] Encoding
+  - [x] Git branch
+  - [x] LSP status
+  - [x] Task status
+  - [x] Current line ending
+  - [x] Encoding
 - [ ] Theme customization
-- [ ] Resizable/savable layout persistence
+- [x] Resizable/savable layout persistence
 
 ---
 
 ## Priority 5: Packaging / production readiness
 
-- [ ] App icons/product metadata
-- [ ] Tauri capabilities review
-- [ ] Release builds
+- [x] App icons/product metadata
+- [x] Tauri capabilities review
+- [x] Release builds
 - [ ] Auto-update
-- [ ] Crash/error logging
+- [x] Crash/error logging
 - [ ] Tests:
-  - [ ] frontend component tests
+  - [x] frontend component tests
   - [ ] Rust unit tests
   - [ ] integration tests
-- [ ] CI:
-  - [ ] lint
-  - [ ] build
-  - [ ] cargo check
-  - [ ] audit
+- [x] CI:
+  - [x] lint
+  - [x] build
+  - [x] cargo check
+  - [x] audit
 
 ---
 
 ## Repository hygiene
 
-- [ ] Decide what to do with untracked `free-claude-code/`:
+- [x] Decide what to do with untracked `free-claude-code/`:
   - [ ] delete if accidental
-  - [ ] add to `.gitignore` if local-only
+  - [x] add to `.gitignore` if local-only
   - [ ] move to submodule/package if intentional

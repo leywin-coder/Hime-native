@@ -732,6 +732,7 @@ function App() {
       setOpenFiles(prev => prev.map(f => 
         f.path === path ? { ...f, isDirty: false } : f
       ));
+      window.localStorage.removeItem(`hime.recovery.${path}`);
       notify('Saved', path, 'success');
     } catch (error) {
       console.error("Failed to save file:", error);
@@ -976,6 +977,7 @@ function App() {
       const model = editor.getModel();
       if (model) {
         const path = model.uri.fsPath;
+        window.localStorage.setItem(`hime.recovery.${path}`, model.getValue());
         setOpenFiles(prev => prev.map(f => 
           f.path === path ? { ...f, isDirty: true } : f
         ));
@@ -993,6 +995,7 @@ function App() {
             contentChanges: [{ text: model.getValue() }]
           });
           model.version = (model.version || 0) + 1;
+          if (autosaveEnabled) handleSave();
         }
       }, 500);
     });
@@ -1033,6 +1036,7 @@ function App() {
         const model = modelsRef.current.get(path);
         if (model) {
           await invoke("save_file", { path, content: model.getValue() });
+          window.localStorage.removeItem(`hime.recovery.${path}`);
           setOpenFiles(prev => prev.map((f, idx) => idx === i ? { ...f, isDirty: false } : f));
         }
       }
@@ -1363,6 +1367,10 @@ function App() {
         onTabClick={handleTabClick}
         onCloseTab={handleCloseTab}
         onEditorDidMount={handleEditorDidMount}
+        activeFile={activeFile}
+        previewMode={previewMode}
+        markdownHtml={renderMarkdown(modelsRef.current.get(activePath)?.getValue() || '')}
+        imageSrc={activePath ? convertFileSrc(activePath) : ''}
         welcome={{
           projectRoot,
           recentProjects,

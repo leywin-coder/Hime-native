@@ -16,6 +16,10 @@ function EditorArea({
   onCloseTab,
   onEditorDidMount,
   welcome,
+  activeFile,
+  previewMode,
+  markdownHtml,
+  imageSrc,
 }) {
   return (
     <div
@@ -62,6 +66,12 @@ function EditorArea({
             language="diff"
             options={{ readOnly: true, automaticLayout: true }}
           />
+        ) : previewMode === 'image' && activeFile ? (
+          <div className="preview-pane image-preview"><img src={imageSrc} alt={activeFile.path} /></div>
+        ) : previewMode === 'binary' && activeFile ? (
+          <div className="preview-pane empty-preview"><h2>Binary file</h2><p>{activeFile.path} is not displayed as text.</p></div>
+        ) : previewMode === 'markdown' && activeFile ? (
+          <div className="preview-pane markdown-preview" dangerouslySetInnerHTML={{ __html: markdownHtml }} />
         ) : openFiles.length === 0 && welcome ? (
           <WelcomeScreen {...welcome} />
         ) : (
