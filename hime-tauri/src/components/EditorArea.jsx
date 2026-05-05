@@ -21,6 +21,24 @@ function EditorArea({
   markdownHtml,
   imageSrc,
 }) {
+  const editorOptions = {
+    minimap: { enabled: false },
+    fontSize: 14,
+    fontFamily: '"JetBrains Mono", monospace',
+    backgroundColor: '#2B2D30',
+    automaticLayout: true,
+    padding: { top: 10 },
+    scrollbar: {
+      vertical: 'visible',
+      horizontal: 'visible',
+      useShadows: false,
+      verticalHasArrows: false,
+      horizontalHasArrows: false,
+      verticalScrollbarSize: 10,
+      horizontalScrollbarSize: 10,
+    },
+  };
+
   return (
     <div
       className={`editor-area ${isDragOver ? 'drag-over' : ''}`}
@@ -73,29 +91,23 @@ function EditorArea({
         ) : previewMode === 'markdown' && activeFile ? (
           <div className="preview-pane markdown-preview" dangerouslySetInnerHTML={{ __html: markdownHtml }} />
         ) : openFiles.length === 0 && welcome ? (
-          <WelcomeScreen {...welcome} />
+          <div className="welcome-editor-host">
+            <Editor
+              height="100%"
+              theme="hime-darcula"
+              onMount={onEditorDidMount}
+              options={{ ...editorOptions, readOnly: true }}
+            />
+            <div className="welcome-overlay">
+              <WelcomeScreen {...welcome} />
+            </div>
+          </div>
         ) : (
           <Editor
             height="100%"
             theme="hime-darcula"
             onMount={onEditorDidMount}
-            options={{
-              minimap: { enabled: false },
-              fontSize: 14,
-              fontFamily: '"JetBrains Mono", monospace',
-              backgroundColor: '#2B2D30',
-              automaticLayout: true,
-              padding: { top: 10 },
-              scrollbar: {
-                vertical: 'visible',
-                horizontal: 'visible',
-                useShadows: false,
-                verticalHasArrows: false,
-                horizontalHasArrows: false,
-                verticalScrollbarSize: 10,
-                horizontalScrollbarSize: 10,
-              },
-            }}
+            options={editorOptions}
           />
         )}
       </div>

@@ -676,6 +676,22 @@ body {
   background: radial-gradient(circle at top, var(--header-bg), var(--editor-bg));
 }
 
+.welcome-editor-host {
+  height: 100%;
+  position: relative;
+}
+
+.welcome-editor-host > .monaco-editor,
+.welcome-editor-host .monaco-editor-background {
+  opacity: 0;
+}
+
+.welcome-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
 .welcome-card {
   width: min(720px, calc(100% - 48px));
   padding: 32px;
