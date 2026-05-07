@@ -29,6 +29,14 @@ export const keybindings = [
     ]
   },
   {
+    category: 'Copilot',
+    shortcuts: [
+      { keys: 'Tab', description: 'Accept Inline Completion', implemented: true },
+      { keys: 'Ctrl/Cmd+Right', description: 'Accept Next Inline Completion Word', implemented: true },
+      { keys: 'Ctrl/Cmd+Down', description: 'Accept Next Inline Completion Line', implemented: true },
+    ]
+  },
+  {
     category: 'Settings',
     shortcuts: [
       { keys: 'Ctrl+,', description: 'Open Settings', implemented: true },

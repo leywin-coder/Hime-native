@@ -1,11 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
 
-const TerminalComponent = ({ terminalId = 'default', title = 'Terminal', active = true, onClose }) => {
+const TerminalComponent = ({ terminalId = 'default', title = 'Terminal', active = true, onClose, onTerminalOutput, onTerminalInput }) => {
     const terminalRef = useRef(null);
 
     useEffect(() => {
@@ -21,6 +21,23 @@ const TerminalComponent = ({ terminalId = 'default', title = 'Terminal', active 
         term.open(terminalRef.current);
         fitAddon.fit();
 
+        let pendingOutput = '';
+        let outputFrame = null;
+        const flushOutput = () => {
+            outputFrame = null;
+            const data = pendingOutput;
+            pendingOutput = '';
+            if (!data) return;
+            term.write(data);
+            onTerminalOutput?.(terminalId, data);
+        };
+        const enqueueOutput = (data) => {
+            pendingOutput += data;
+            if (outputFrame === null) {
+                outputFrame = window.requestAnimationFrame(flushOutput);
+            }
+        };
+
         let unlistenPromise;
         if (window.__TAURI_INTERNALS__) {
             invoke("start_terminal", { terminalId })
@@ -28,18 +45,32 @@ const TerminalComponent = ({ terminalId = 'default', title = 'Terminal', active 
                 .catch(console.error);
 
             unlistenPromise = listen("terminal-output-v2", (event) => {
-                if (event.payload?.terminal_id === terminalId) term.write(event.payload.data);
+                if (event.payload?.terminal_id === terminalId) {
+                    const data = event.payload.data || '';
+                    enqueueOutput(data);
+                }
             });
 
-            term.onData((data) => invoke("write_to_terminal", { terminalId, data }).catch(console.error));
+            term.onData((data) => {
+                onTerminalInput?.(terminalId, data);
+                invoke("write_to_terminal", { terminalId, data }).catch(console.error);
+            });
 
+            let resizeFrame = null;
             const resizeObserver = new ResizeObserver(() => {
-                fitAddon.fit();
-                invoke("resize_terminal", { terminalId, rows: term.rows, cols: term.cols }).catch(console.error);
+                if (resizeFrame !== null) return;
+                resizeFrame = window.requestAnimationFrame(() => {
+                    resizeFrame = null;
+                    fitAddon.fit();
+                    invoke("resize_terminal", { terminalId, rows: term.rows, cols: term.cols }).catch(console.error);
+                });
             });
             resizeObserver.observe(terminalRef.current);
 
             return () => {
+                if (outputFrame !== null) window.cancelAnimationFrame(outputFrame);
+                flushOutput();
+                if (resizeFrame !== null) window.cancelAnimationFrame(resizeFrame);
                 resizeObserver.disconnect();
                 unlistenPromise?.then(f => f && f());
                 invoke("stop_terminal", { terminalId }).catch(console.error);
@@ -47,9 +78,11 @@ const TerminalComponent = ({ terminalId = 'default', title = 'Terminal', active 
             };
         }
 
-        term.write("Terminal mocked for browser environment.\r\n$ ");
+        const mockOutput = "Terminal mocked for browser environment.\r\n$ ";
+        term.write(mockOutput);
+        onTerminalOutput?.(terminalId, mockOutput);
         return () => term.dispose();
-    }, [terminalId, active]);
+    }, [terminalId, active, onTerminalInput, onTerminalOutput]);
 
     if (!active) return null;
     return (
@@ -63,4 +96,4 @@ const TerminalComponent = ({ terminalId = 'default', title = 'Terminal', active 
     );
 };
 
-export default TerminalComponent;
+export default memo(TerminalComponent);

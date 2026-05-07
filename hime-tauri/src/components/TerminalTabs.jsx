@@ -1,6 +1,8 @@
 import TerminalComponent from "./Terminal";
 
-function TerminalTabs({ terminals, activeTerminalId, onActivate, onAdd, onClose }) {
+function TerminalTabs({ terminals, activeTerminalId, onActivate, onAdd, onClose, onTerminalOutput, onTerminalInput }) {
+  const activeTerminal = terminals.find(term => term.id === activeTerminalId) || terminals[0];
+
   return (
     <>
       <div className="terminal-tabs">
@@ -11,15 +13,17 @@ function TerminalTabs({ terminals, activeTerminalId, onActivate, onAdd, onClose 
         ))}
         <button onClick={onAdd}>+</button>
       </div>
-      {terminals.map(term => (
+      {activeTerminal && (
         <TerminalComponent
-          key={term.id}
-          terminalId={term.id}
-          title={term.title}
-          active={term.id === activeTerminalId}
-          onClose={() => onClose(term.id)}
+          key={activeTerminal.id}
+          terminalId={activeTerminal.id}
+          title={activeTerminal.title}
+          active
+          onClose={() => onClose(activeTerminal.id)}
+          onTerminalOutput={onTerminalOutput}
+          onTerminalInput={onTerminalInput}
         />
-      ))}
+      )}
     </>
   );
 }

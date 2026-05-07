@@ -6,7 +6,8 @@ const TreeItem = ({ item, onFileClick, activePath, onDelete, onRename, onNewFile
   const [isHovered, setIsHovered] = useState(false);
   const isDirectory = item.type === "directory";
 
-  const handleClick = () => {
+  const handleClick = (event) => {
+    event.preventDefault();
     if (isDirectory) {
       if (!isOpen && !item.children && onLoadChildren) onLoadChildren(item.path);
       setIsOpen(!isOpen);
@@ -37,6 +38,7 @@ const TreeItem = ({ item, onFileClick, activePath, onDelete, onRename, onNewFile
     >
       <div 
         onClick={handleClick}
+        onMouseDown={(event) => event.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
           const path = e.dataTransfer.getData('text/plain');
@@ -51,6 +53,7 @@ const TreeItem = ({ item, onFileClick, activePath, onDelete, onRename, onNewFile
           backgroundColor: activePath === item.path ? "var(--sidebar-hover)" : "transparent",
           display: "flex",
           alignItems: "center",
+          userSelect: "none",
           whiteSpace: "nowrap",
           overflow: "hidden",
         }}

@@ -13,6 +13,7 @@ export default [
       globals: {
         alert: "readonly",
         console: "readonly",
+        CustomEvent: "readonly",
         document: "readonly",
         ResizeObserver: "readonly",
         setTimeout: "readonly",
